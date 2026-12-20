@@ -40,7 +40,7 @@ use crate::theme::Palette;
 // Fixed transparent canvas sized to hold the uniform continuous-curvature pill plus shadow.
 pub const CANVAS_W_DIP: f32 = 62.0;
 pub const CANVAS_H_DIP: f32 = 48.0;
-pub const PILL_W_DIP: f32 = 36.0;
+pub const PILL_W_DIP: f32 = 28.6;
 pub const PILL_H_DIP: f32 = 22.0;
 
 // Apple/macOS G2 continuous-curvature corner constants (3-cubic-Bezier formula).
