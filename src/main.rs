@@ -3,6 +3,7 @@
 mod animation;
 mod caret;
 mod hooks;
+mod i18n;
 mod ime;
 mod overlay;
 mod theme;
@@ -27,9 +28,13 @@ use windows::core::w;
 use crate::animation::Phase;
 use crate::caret::CaretLocator;
 use crate::hooks::{EventHooks, WM_APP_IME_CHECK};
+use crate::i18n::{Language, load_language, save_language};
 use crate::ime::{is_fullscreen_active, query_ime_state};
 use crate::overlay::{OVERLAY_CLASS_NAME, OverlayApp};
-use crate::tray::{CMD_AUTOSTART, CMD_EXIT, TrayManager, WM_APP_TRAY, toggle_autostart};
+use crate::tray::{
+    CMD_AUTOSTART, CMD_EXIT, CMD_LANG_EN, CMD_LANG_ZH_HANS, CMD_LANG_ZH_HANT, TrayManager,
+    WM_APP_TRAY, toggle_autostart,
+};
 
 const TIMER_DEBOUNCE: usize = 1;
 const TIMER_ANIM: usize = 2;
@@ -42,6 +47,7 @@ struct AppState {
     overlay: Box<OverlayApp>,
     caret: CaretLocator,
     tray: TrayManager,
+    lang: Language,
     pending_from_hotkey: bool,
 }
 
@@ -85,12 +91,14 @@ fn main() {
 
         let caret = CaretLocator::new();
         let tray = TrayManager::new(hwnd);
+        let lang = load_language();
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
                 overlay,
                 caret,
                 tray,
+                lang,
                 pending_from_hotkey: false,
             });
         });
@@ -110,6 +118,15 @@ fn main() {
             *cell.borrow_mut() = None;
         });
     }
+}
+
+fn set_language(lang: Language) {
+    save_language(lang);
+    APP.with(|cell| {
+        if let Some(s) = cell.borrow_mut().as_mut() {
+            s.lang = lang;
+        }
+    });
 }
 
 fn handle_ime_check(state: &mut AppState) {
@@ -250,9 +267,15 @@ unsafe extern "system" fn wnd_proc(
             if lparam.0 as u32 == WM_RBUTTONUP {
                 let cmd = APP.with(|cell| {
                     let guard = cell.borrow();
-                    guard.as_ref().map(|s| s.tray.show_menu()).unwrap_or(0)
+                    guard
+                        .as_ref()
+                        .map(|s| s.tray.show_menu(s.lang))
+                        .unwrap_or(0)
                 });
                 match cmd {
+                    CMD_LANG_ZH_HANS => set_language(Language::ZhHans),
+                    CMD_LANG_ZH_HANT => set_language(Language::ZhHant),
+                    CMD_LANG_EN => set_language(Language::En),
                     CMD_AUTOSTART => toggle_autostart(),
                     CMD_EXIT => unsafe { PostQuitMessage(0) },
                     _ => {}

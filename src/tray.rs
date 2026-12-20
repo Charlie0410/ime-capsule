@@ -12,19 +12,31 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SetForegroundWindow,
-    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP,
+    HICON, ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
+    TrackPopupMenu, WM_APP,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
+
+use crate::i18n::Language;
 
 pub const WM_APP_TRAY: u32 = WM_APP + 2;
 
+pub const CMD_LANG_ZH_HANS: u32 = 1001;
+pub const CMD_LANG_ZH_HANT: u32 = 1002;
+pub const CMD_LANG_EN: u32 = 1003;
 pub const CMD_AUTOSTART: u32 = 1004;
+pub const CMD_ABOUT: u32 = 1005;
 pub const CMD_EXIT: u32 = 1099;
 
-const RUN_KEY_PATH: windows::core::PCWSTR =
-    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
-const RUN_VALUE_NAME: windows::core::PCWSTR = w!("ImeCapsule");
+const RUN_KEY_PATH: PCWSTR = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: PCWSTR = w!("ImeCapsule");
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    let mut v: Vec<u16> = s.encode_utf16().collect();
+    v.push(0);
+    v
+}
 
 pub struct TrayManager {
     hwnd: HWND,
@@ -54,9 +66,14 @@ impl TrayManager {
         Self { hwnd, icon, added }
     }
 
-    pub fn show_menu(&self) -> u32 {
+    pub fn show_menu(&self, lang: Language) -> u32 {
+        let s = lang.strings();
         unsafe {
             let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+            let Ok(lang_menu) = CreatePopupMenu() else {
+                let _ = DestroyMenu(menu);
                 return 0;
             };
 
@@ -65,13 +82,57 @@ impl TrayManager {
             };
 
             let _ = AppendMenuW(
+                lang_menu,
+                flag(lang == Language::ZhHans),
+                CMD_LANG_ZH_HANS as usize,
+                w!("简体中文"),
+            );
+            let _ = AppendMenuW(
+                lang_menu,
+                flag(lang == Language::ZhHant),
+                CMD_LANG_ZH_HANT as usize,
+                w!("繁體中文"),
+            );
+            let _ = AppendMenuW(
+                lang_menu,
+                flag(lang == Language::En),
+                CMD_LANG_EN as usize,
+                w!("English"),
+            );
+
+            let lang_label = to_wide_nul(s.menu_language);
+            let _ = AppendMenuW(
+                menu,
+                MF_POPUP,
+                lang_menu.0 as usize,
+                PCWSTR(lang_label.as_ptr()),
+            );
+
+            let autostart_label = to_wide_nul(s.menu_autostart);
+            let _ = AppendMenuW(
                 menu,
                 flag(is_autostart_enabled()),
                 CMD_AUTOSTART as usize,
-                w!("開機自啟"),
+                PCWSTR(autostart_label.as_ptr()),
             );
+
+            let about_label = to_wide_nul(s.menu_about);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_ABOUT as usize,
+                PCWSTR(about_label.as_ptr()),
+            );
+
             let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-            let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("退出"));
+
+            let exit_label = to_wide_nul(s.menu_exit);
+            let _ = AppendMenuW(
+                menu,
+                MF_STRING,
+                CMD_EXIT as usize,
+                PCWSTR(exit_label.as_ptr()),
+            );
 
             let mut pt = POINT::default();
             let _ = GetCursorPos(&mut pt);
@@ -182,7 +243,6 @@ unsafe fn create_capsule_tray_icon() -> HICON {
             for x in 0..w {
                 let px = x as f32;
                 let py = y as f32;
-                // Rounded rectangle SDF for a crisp pill silhouette.
                 let dx = (px - cx).abs() - (half_w - radius);
                 let dy = (py - cy).abs() - (half_h - radius);
                 let outside = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt();
@@ -191,13 +251,12 @@ unsafe fn create_capsule_tray_icon() -> HICON {
 
                 let coverage = (0.5 - sdf).clamp(0.0, 1.0);
                 if coverage > 0.0 {
-                    // Subtle accent center dot inside the pill.
                     let dist_dot = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
                     let dot_mix = (3.4 - dist_dot).clamp(0.0, 1.0);
 
-                    let base_r = 38.0 * (1.0 - dot_mix) + 245.0 * dot_mix;
-                    let base_g = 38.0 * (1.0 - dot_mix) + 245.0 * dot_mix;
-                    let base_b = 42.0 * (1.0 - dot_mix) + 248.0 * dot_mix;
+                    let base_r = 0.0 * (1.0 - dot_mix) + 255.0 * dot_mix;
+                    let base_g = 117.0 * (1.0 - dot_mix) + 255.0 * dot_mix;
+                    let base_b = 235.0 * (1.0 - dot_mix) + 255.0 * dot_mix;
                     let a = (coverage * 255.0).round() as u32;
                     let r = (base_r * coverage).round() as u32;
                     let g = (base_g * coverage).round() as u32;
