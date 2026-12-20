@@ -1,0 +1,229 @@
+use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
+    DeleteObject, HBITMAP,
+};
+use windows::Win32::System::Registry::{
+    HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WRITE, REG_SZ, RRF_RT_REG_SZ, RegCloseKey,
+    RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
+};
+use windows::Win32::UI::Shell::{
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+};
+use windows::Win32::UI::WindowsAndMessaging::{
+    AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
+    HICON, ICONINFO, MF_CHECKED, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP,
+};
+use windows::core::w;
+
+pub const WM_APP_TRAY: u32 = WM_APP + 2;
+
+pub const CMD_AUTOSTART: u32 = 1004;
+pub const CMD_EXIT: u32 = 1099;
+
+const RUN_KEY_PATH: windows::core::PCWSTR =
+    w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
+const RUN_VALUE_NAME: windows::core::PCWSTR = w!("ImeCapsule");
+
+pub struct TrayManager {
+    hwnd: HWND,
+    icon: HICON,
+    added: bool,
+}
+
+impl TrayManager {
+    pub fn new(hwnd: HWND) -> Self {
+        let icon = unsafe { create_capsule_tray_icon() };
+        let mut nid = NOTIFYICONDATAW {
+            cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
+            hWnd: hwnd,
+            uID: 1,
+            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+            uCallbackMessage: WM_APP_TRAY,
+            hIcon: icon,
+            ..Default::default()
+        };
+        let tip = "IME Capsule";
+        for (i, ch) in tip.encode_utf16().enumerate() {
+            if i + 1 < nid.szTip.len() {
+                nid.szTip[i] = ch;
+            }
+        }
+        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
+        Self { hwnd, icon, added }
+    }
+
+    pub fn show_menu(&self) -> u32 {
+        unsafe {
+            let Ok(menu) = CreatePopupMenu() else {
+                return 0;
+            };
+
+            let flag = |active: bool| {
+                MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED }
+            };
+
+            let _ = AppendMenuW(
+                menu,
+                flag(is_autostart_enabled()),
+                CMD_AUTOSTART as usize,
+                w!("開機自啟"),
+            );
+            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+            let _ = AppendMenuW(menu, MF_STRING, CMD_EXIT as usize, w!("退出"));
+
+            let mut pt = POINT::default();
+            let _ = GetCursorPos(&mut pt);
+            let _ = SetForegroundWindow(self.hwnd);
+            let cmd = TrackPopupMenu(
+                menu,
+                TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+                pt.x,
+                pt.y,
+                None,
+                self.hwnd,
+                None,
+            );
+            let _ = DestroyMenu(menu);
+            cmd.0 as u32
+        }
+    }
+}
+
+impl Drop for TrayManager {
+    fn drop(&mut self) {
+        unsafe {
+            if self.added {
+                let nid = NOTIFYICONDATAW {
+                    cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                    hWnd: self.hwnd,
+                    uID: 1,
+                    ..Default::default()
+                };
+                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
+            }
+            if !self.icon.is_invalid() {
+                let _ = DestroyIcon(self.icon);
+            }
+        }
+    }
+}
+
+pub fn is_autostart_enabled() -> bool {
+    let mut buf = [0u16; 512];
+    let mut size = (buf.len() * 2) as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            RUN_KEY_PATH,
+            RUN_VALUE_NAME,
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut size),
+        )
+    };
+    status.is_ok()
+}
+
+pub fn toggle_autostart() {
+    let currently = is_autostart_enabled();
+    unsafe {
+        let mut hkey = HKEY::default();
+        let access = if currently { KEY_WRITE } else { KEY_WRITE | KEY_READ };
+        if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, None, access, &mut hkey).is_err() {
+            return;
+        }
+        if currently {
+            let _ = RegDeleteValueW(hkey, RUN_VALUE_NAME);
+        } else if let Ok(exe) = std::env::current_exe() {
+            let quoted = format!("\"{}\"", exe.to_string_lossy());
+            let mut wide: Vec<u16> = quoted.encode_utf16().collect();
+            wide.push(0);
+            let bytes = core::slice::from_raw_parts(wide.as_ptr() as *const u8, wide.len() * 2);
+            let _ = RegSetValueExW(hkey, RUN_VALUE_NAME, None, REG_SZ, Some(bytes));
+        }
+        let _ = RegCloseKey(hkey);
+    }
+}
+
+/// Programmatically draws a clean 32x32 rounded pill tray icon with zero external assets.
+unsafe fn create_capsule_tray_icon() -> HICON {
+    let w = 32i32;
+    let h = 32i32;
+    let bmi = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: core::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: w,
+            biHeight: -h,
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB.0,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+
+    let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
+    let Ok(color_bmp) = (unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
+    else {
+        return HICON::default();
+    };
+
+    if !bits.is_null() {
+        let pixels = unsafe { core::slice::from_raw_parts_mut(bits as *mut u32, (w * h) as usize) };
+        let cx = 15.5f32;
+        let cy = 15.5f32;
+        let half_w = 13.0f32;
+        let half_h = 8.5f32;
+        let radius = 8.5f32;
+        for y in 0..h {
+            for x in 0..w {
+                let px = x as f32;
+                let py = y as f32;
+                // Rounded rectangle SDF for a crisp pill silhouette.
+                let dx = (px - cx).abs() - (half_w - radius);
+                let dy = (py - cy).abs() - (half_h - radius);
+                let outside = (dx.max(0.0) * dx.max(0.0) + dy.max(0.0) * dy.max(0.0)).sqrt();
+                let inside = dx.max(dy).min(0.0);
+                let sdf = outside + inside - radius;
+
+                let coverage = (0.5 - sdf).clamp(0.0, 1.0);
+                if coverage > 0.0 {
+                    // Subtle accent center dot inside the pill.
+                    let dist_dot = ((px - cx).powi(2) + (py - cy).powi(2)).sqrt();
+                    let dot_mix = (3.4 - dist_dot).clamp(0.0, 1.0);
+
+                    let base_r = 38.0 * (1.0 - dot_mix) + 245.0 * dot_mix;
+                    let base_g = 38.0 * (1.0 - dot_mix) + 245.0 * dot_mix;
+                    let base_b = 42.0 * (1.0 - dot_mix) + 248.0 * dot_mix;
+                    let a = (coverage * 255.0).round() as u32;
+                    let r = (base_r * coverage).round() as u32;
+                    let g = (base_g * coverage).round() as u32;
+                    let b = (base_b * coverage).round() as u32;
+                    pixels[(y * w + x) as usize] = (a << 24) | (r << 16) | (g << 8) | b;
+                } else {
+                    pixels[(y * w + x) as usize] = 0;
+                }
+            }
+        }
+    }
+
+    let mask_data = [0u8; 128];
+    let mask_bmp: HBITMAP =
+        unsafe { CreateBitmap(w, h, 1, 1, Some(mask_data.as_ptr() as *const core::ffi::c_void)) };
+    let info = ICONINFO {
+        fIcon: true.into(),
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: mask_bmp,
+        hbmColor: color_bmp,
+    };
+    let icon = unsafe { CreateIconIndirect(&info) }.unwrap_or_default();
+    unsafe {
+        let _ = DeleteObject(color_bmp.into());
+        let _ = DeleteObject(mask_bmp.into());
+    }
+    icon
+}
