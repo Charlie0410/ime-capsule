@@ -172,7 +172,7 @@ impl OverlayApp {
                     DWRITE_FONT_WEIGHT_SEMI_BOLD,
                     DWRITE_FONT_STYLE_NORMAL,
                     DWRITE_FONT_STRETCH_NORMAL,
-                    12.5,
+                    12.0,
                     w!("zh-CN"),
                 )
                 .map_err(|_| "CreateTextFormat zh failed")?;
