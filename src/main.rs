@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod about;
 mod animation;
 mod caret;
 mod hooks;
@@ -12,7 +13,7 @@ mod tray;
 use std::cell::RefCell;
 use std::time::Instant;
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
@@ -32,8 +33,8 @@ use crate::i18n::{Language, load_language, save_language};
 use crate::ime::{is_fullscreen_active, query_ime_state};
 use crate::overlay::{OVERLAY_CLASS_NAME, OverlayApp};
 use crate::tray::{
-    CMD_AUTOSTART, CMD_EXIT, CMD_LANG_EN, CMD_LANG_ZH_HANS, CMD_LANG_ZH_HANT, TrayManager,
-    WM_APP_TRAY, toggle_autostart,
+    CMD_ABOUT, CMD_AUTOSTART, CMD_EXIT, CMD_LANG_EN, CMD_LANG_ZH_HANS, CMD_LANG_ZH_HANT,
+    TrayManager, WM_APP_TRAY, toggle_autostart,
 };
 
 const TIMER_DEBOUNCE: usize = 1;
@@ -44,6 +45,7 @@ const DEBOUNCE_MS: u32 = 30;
 const ANIM_INTERVAL_MS: u32 = 16;
 
 struct AppState {
+    hinstance: HINSTANCE,
     overlay: Box<OverlayApp>,
     caret: CaretLocator,
     tray: TrayManager,
@@ -95,6 +97,7 @@ fn main() {
 
         APP.with(|cell| {
             *cell.borrow_mut() = Some(AppState {
+                hinstance,
                 overlay,
                 caret,
                 tray,
@@ -127,6 +130,7 @@ fn set_language(lang: Language) {
             s.lang = lang;
         }
     });
+    about::update_language(lang);
 }
 
 fn handle_ime_check(state: &mut AppState) {
@@ -261,6 +265,7 @@ unsafe extern "system" fn wnd_proc(
                     state.overlay.refresh_theme();
                 }
             });
+            about::refresh_theme();
             LRESULT(0)
         }
         WM_APP_TRAY => {
@@ -277,6 +282,14 @@ unsafe extern "system" fn wnd_proc(
                     CMD_LANG_ZH_HANT => set_language(Language::ZhHant),
                     CMD_LANG_EN => set_language(Language::En),
                     CMD_AUTOSTART => toggle_autostart(),
+                    CMD_ABOUT => {
+                        let ctx = APP.with(|cell| {
+                            cell.borrow().as_ref().map(|s| (s.hinstance, s.lang))
+                        });
+                        if let Some((hinst, lang)) = ctx {
+                            about::open_or_focus(hinst, lang);
+                        }
+                    }
                     CMD_EXIT => unsafe { PostQuitMessage(0) },
                     _ => {}
                 }
