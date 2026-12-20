@@ -56,7 +56,6 @@ struct AppState {
 thread_local! {
     static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
 }
-
 fn main() {
     unsafe {
         // Must be called before creating any window for crisp cross-monitor scaling.
