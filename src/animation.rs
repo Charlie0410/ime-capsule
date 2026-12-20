@@ -1,8 +1,9 @@
 use std::time::{Duration, Instant};
 
-const ENTER_DURATION_MS: f32 = 120.0;
+const ENTER_DURATION_MS: f32 = 190.0;
 const HOLD_DURATION_MS: u64 = 750;
-const EXIT_DURATION_MS: f32 = 100.0;
+const EXIT_DURATION_MS: f32 = 160.0;
+const FAST_EXIT_DURATION_MS: f32 = 90.0;
 
 // Damped spring constants for crisp macOS-style scale pop-out (zero translation).
 const SPRING_STIFFNESS: f32 = 460.0;
@@ -29,6 +30,9 @@ pub struct CapsuleAnimator {
     // Spring state for pop-out scale: settles from 0.78 to 1.0 in place.
     scale_pos: f32,
     scale_vel: f32,
+    exit_duration_ms: f32,
+    exit_start_alpha: f32,
+    exit_start_scale: f32,
 }
 
 impl CapsuleAnimator {
@@ -40,6 +44,9 @@ impl CapsuleAnimator {
             last_tick: now,
             scale_pos: 1.0,
             scale_vel: 0.0,
+            exit_duration_ms: EXIT_DURATION_MS,
+            exit_start_alpha: 1.0,
+            exit_start_scale: 1.0,
         }
     }
 
@@ -78,10 +85,60 @@ impl CapsuleAnimator {
     }
 
     pub fn begin_exit(&mut self, now: Instant) {
+        self.start_exit(now, EXIT_DURATION_MS);
+    }
+
+    /// Seamlessly transitions from `Entering` or `Holding` into a rapid 90 ms fade-out
+    /// when the user begins typing.
+    pub fn begin_fast_exit(&mut self, now: Instant) {
+        self.start_exit(now, FAST_EXIT_DURATION_MS);
+    }
+
+    fn start_exit(&mut self, now: Instant, duration_ms: f32) {
         if self.phase == Phase::Holding || self.phase == Phase::Entering {
+            let cur = self.current_frame(now);
+            self.exit_start_alpha = cur.alpha.clamp(0.0, 1.0);
+            self.exit_start_scale = cur.scale.clamp(0.75, 1.10);
+            self.exit_duration_ms = duration_ms;
             self.phase = Phase::Exiting;
             self.phase_start = now;
             self.last_tick = now;
+        }
+    }
+
+    fn current_frame(&self, now: Instant) -> AnimFrame {
+        match self.phase {
+            Phase::Hidden => AnimFrame {
+                alpha: 0.0,
+                scale: 1.0,
+            },
+            Phase::Holding => AnimFrame {
+                alpha: 1.0,
+                scale: 1.0,
+            },
+            Phase::Entering => {
+                let elapsed = now
+                    .saturating_duration_since(self.phase_start)
+                    .as_secs_f32()
+                    * 1000.0;
+                let t = (elapsed / ENTER_DURATION_MS).clamp(0.0, 1.0);
+                AnimFrame {
+                    alpha: ease_out_cubic(t),
+                    scale: self.scale_pos,
+                }
+            }
+            Phase::Exiting => {
+                let elapsed = now
+                    .saturating_duration_since(self.phase_start)
+                    .as_secs_f32()
+                    * 1000.0;
+                let t = (elapsed / self.exit_duration_ms).clamp(0.0, 1.0);
+                let eased = ease_in_out_smooth(t);
+                AnimFrame {
+                    alpha: lerp(self.exit_start_alpha, 0.0, eased),
+                    scale: lerp(self.exit_start_scale, 0.88, eased),
+                }
+            }
         }
     }
 
@@ -150,10 +207,10 @@ impl CapsuleAnimator {
                     .saturating_duration_since(self.phase_start)
                     .as_secs_f32()
                     * 1000.0;
-                let t = (elapsed / EXIT_DURATION_MS).clamp(0.0, 1.0);
+                let t = (elapsed / self.exit_duration_ms).clamp(0.0, 1.0);
                 let eased = ease_in_out_smooth(t);
-                let alpha = 1.0 - eased;
-                let scale = lerp(1.0, 0.88, eased);
+                let alpha = lerp(self.exit_start_alpha, 0.0, eased);
+                let scale = lerp(self.exit_start_scale, 0.88, eased);
 
                 if t >= 1.0 {
                     self.phase = Phase::Hidden;
@@ -242,6 +299,39 @@ mod tests {
         assert_eq!(p3, Phase::Holding);
         assert!((f3.alpha - 1.0).abs() < 1e-5);
         assert!((f3.scale - 1.0).abs() < 1e-5);
+    }
+
+    #[test]
+    fn fast_exit_interrupts_entering_and_holding_smoothly() {
+        let mut anim = CapsuleAnimator::new();
+        let t0 = Instant::now();
+        anim.trigger(t0);
+        let (entering_frame, _) = anim.step(t0 + Duration::from_millis(48));
+
+        // Interrupt during Entering: preserves current alpha seamlessly and finishes in 90 ms.
+        let t_cut = t0 + Duration::from_millis(48);
+        anim.begin_fast_exit(t_cut);
+        assert_eq!(anim.phase(), Phase::Exiting);
+        let (start_exit, _) = anim.step(t_cut);
+        assert!((start_exit.alpha - entering_frame.alpha).abs() < 1e-4);
+
+        let (done, phase) = anim.step(t_cut + Duration::from_millis(95));
+        assert_eq!(phase, Phase::Hidden);
+        assert!(done.alpha <= 1e-4);
+
+        // Interrupt during Holding: finishes in 90 ms.
+        let t1 = t_cut + Duration::from_millis(200);
+        anim.trigger(t1);
+        anim.step(t1 + Duration::from_millis(200));
+        assert_eq!(anim.phase(), Phase::Holding);
+
+        let t_hold_cut = t1 + Duration::from_millis(220);
+        anim.begin_fast_exit(t_hold_cut);
+        let (mid, phase_mid) = anim.step(t_hold_cut + Duration::from_millis(45));
+        assert_eq!(phase_mid, Phase::Exiting);
+        assert!(mid.alpha > 0.1 && mid.alpha < 0.9);
+        let (_, phase_end) = anim.step(t_hold_cut + Duration::from_millis(95));
+        assert_eq!(phase_end, Phase::Hidden);
     }
 
     #[test]

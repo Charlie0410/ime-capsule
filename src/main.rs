@@ -28,7 +28,7 @@ use windows::core::w;
 
 use crate::animation::Phase;
 use crate::caret::CaretLocator;
-use crate::hooks::{EventHooks, WM_APP_IME_CHECK};
+use crate::hooks::{EventHooks, WM_APP_EARLY_DISMISS, WM_APP_IME_CHECK, set_overlay_visible};
 use crate::i18n::{Language, load_language, save_language};
 use crate::ime::{is_fullscreen_active, query_ime_state};
 use crate::overlay::{OVERLAY_CLASS_NAME, OverlayApp};
@@ -150,6 +150,7 @@ fn handle_ime_check(state: &mut AppState) {
                 let _ = KillTimer(Some(state.overlay.hwnd), TIMER_HOLD);
             }
             state.overlay.hide_immediately(now);
+            set_overlay_visible(false);
         }
         return;
     }
@@ -173,6 +174,7 @@ fn handle_ime_check(state: &mut AppState) {
         Some(state.caret.locate())
     };
     let phase = state.overlay.show_state(new_state, anchor_opt, now);
+    set_overlay_visible(true);
     let hwnd = state.overlay.hwnd;
 
     match phase {
@@ -202,6 +204,7 @@ fn handle_anim_tick(state: &mut AppState) {
             let _ = SetTimer(Some(hwnd), TIMER_HOLD, hold_ms, None);
         },
         Phase::Hidden => unsafe {
+            set_overlay_visible(false);
             let _ = KillTimer(Some(hwnd), TIMER_ANIM);
             let _ = KillTimer(Some(hwnd), TIMER_HOLD);
         },
@@ -228,6 +231,23 @@ unsafe extern "system" fn wnd_proc(
             unsafe {
                 let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE, DEBOUNCE_MS, None);
             }
+            LRESULT(0)
+        }
+        WM_APP_EARLY_DISMISS => {
+            APP.with(|cell| {
+                if let Some(state) = cell.borrow_mut().as_mut() {
+                    let phase = state.overlay.animator.phase();
+                    if phase == Phase::Entering || phase == Phase::Holding {
+                        unsafe {
+                            let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+                        }
+                        state.overlay.animator.begin_fast_exit(Instant::now());
+                        unsafe {
+                            let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
+                        }
+                    }
+                }
+            });
             LRESULT(0)
         }
         WM_TIMER => {
