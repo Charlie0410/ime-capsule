@@ -72,9 +72,10 @@ pub const OVERLAY_CLASS_NAME: PCWSTR = w!("ImeCapsuleOverlayWindow");
 
 fn state_index(state: ImeState) -> usize {
     match state {
-        ImeState::Chinese => 0,
-        ImeState::English => 1,
-        ImeState::CapsLock => 2,
+        ImeState::ChineseSimplified => 0,
+        ImeState::ChineseTraditional => 1,
+        ImeState::English => 2,
+        ImeState::CapsLock => 3,
     }
 }
 
@@ -94,8 +95,8 @@ pub struct OverlayApp {
     canvas_px_h: i32,
     current_dpi: u32,
 
-    // Pre-baked static sprites (Chinese / English / CapsLock) for zero per-frame geometry cost.
-    baked_sprites: [Option<ID2D1Bitmap>; 3],
+    // Pre-baked static sprites (汉 / 漢 / EN / CapsLock) for zero per-frame geometry cost.
+    baked_sprites: [Option<ID2D1Bitmap>; 4],
 
     pub animator: CapsuleAnimator,
     pub state: ImeState,
@@ -241,7 +242,7 @@ impl OverlayApp {
                 canvas_px_w: px_w,
                 canvas_px_h: px_h,
                 current_dpi: initial_dpi,
-                baked_sprites: [None, None, None],
+                baked_sprites: [None, None, None, None],
                 animator: CapsuleAnimator::new(),
                 state: ImeState::English,
                 palette,
@@ -367,7 +368,12 @@ impl OverlayApp {
                 return;
             };
 
-            let states = [ImeState::Chinese, ImeState::English, ImeState::CapsLock];
+            let states = [
+                ImeState::ChineseSimplified,
+                ImeState::ChineseTraditional,
+                ImeState::English,
+                ImeState::CapsLock,
+            ];
             for st in states {
                 self.d2d_target.BeginDraw();
                 self.d2d_target.SetTransform(&Matrix3x2::identity());
@@ -388,8 +394,13 @@ impl OverlayApp {
                 if let Ok(fg_brush) = self.d2d_target.CreateSolidColorBrush(&self.palette.text, None)
                 {
                     match st {
-                        ImeState::Chinese => {
-                            let txt: Vec<u16> = "拼".encode_utf16().collect();
+                        ImeState::ChineseSimplified | ImeState::ChineseTraditional => {
+                            let ch = if st == ImeState::ChineseTraditional {
+                                "漢"
+                            } else {
+                                "汉"
+                            };
+                            let txt: Vec<u16> = ch.encode_utf16().collect();
                             let text_rect = D2D_RECT_F {
                                 left: pill_rect.left,
                                 top: pill_rect.top + 0.6,
@@ -708,7 +719,7 @@ impl OverlayApp {
 
 impl Drop for OverlayApp {
     fn drop(&mut self) {
-        self.baked_sprites = [None, None, None];
+        self.baked_sprites = [None, None, None, None];
         unsafe {
             if !self.dib.is_invalid() {
                 let _ = DeleteObject(self.dib.into());

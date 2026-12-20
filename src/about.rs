@@ -466,7 +466,12 @@ fn paint_about(hwnd: HWND) {
             }
 
             if let Ok(white_brush) = state.d2d_target.CreateSolidColorBrush(&palette.text, None) {
-                let txt: Vec<u16> = "拼".encode_utf16().collect();
+                let badge_ch = if state.lang == Language::ZhHant {
+                    "漢"
+                } else {
+                    "汉"
+                };
+                let txt: Vec<u16> = badge_ch.encode_utf16().collect();
                 let glyph_rect = D2D_RECT_F {
                     left: badge_rect.left,
                     top: badge_rect.top + 0.8,
@@ -504,7 +509,7 @@ fn paint_about(hwnd: HWND) {
 
             if let Ok(secondary_brush) = state.d2d_target.CreateSolidColorBrush(&fg_secondary, None)
             {
-                let version_str = format!("{}{}", s.about_version_prefix, env!("CARGO_PKG_VERSION"));
+                let version_str = format!("{}{}", s.about_version_prefix, env!("IME_GIT_HASH"));
                 let version: Vec<u16> = version_str.encode_utf16().collect();
                 let ver_rect = D2D_RECT_F {
                     left: 16.0,

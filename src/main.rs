@@ -41,7 +41,7 @@ const TIMER_DEBOUNCE: usize = 1;
 const TIMER_ANIM: usize = 2;
 const TIMER_HOLD: usize = 3;
 
-const DEBOUNCE_MS: u32 = 30;
+const DEBOUNCE_MS: u32 = 40;
 const ANIM_INTERVAL_MS: u32 = 16;
 
 struct AppState {

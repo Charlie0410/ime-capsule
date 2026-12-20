@@ -2,7 +2,9 @@ use windows::Win32::Foundation::{HWND, LPARAM, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MONITOR_DEFAULTTOPRIMARY, MONITORINFO, MonitorFromWindow,
 };
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
+use windows::core::w;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, GetKeyboardLayout, VK_CAPITAL};
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
@@ -21,9 +23,32 @@ const IME_TIMEOUT_MS: u32 = 40;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ImeState {
-    Chinese,
+    ChineseSimplified,
+    ChineseTraditional,
     English,
     CapsLock,
+}
+
+/// Reads Microsoft Pinyin's `Output charset` registry value (`0` = Simplified, `1` = Traditional).
+fn is_traditional_chinese_charset() -> bool {
+    let mut value: u32 = 0;
+    let mut size: u32 = core::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            w!("Software\\Microsoft\\InputMethod\\Settings\\CHS"),
+            w!("Output charset"),
+            RRF_RT_REG_DWORD,
+            None,
+            Some((&mut value as *mut u32).cast()),
+            Some(&mut size),
+        )
+    };
+    if status.is_ok() {
+        value != 0
+    } else {
+        false
+    }
 }
 
 /// Returns the foreground window and its focused child HWND (falling back to foreground).
@@ -108,7 +133,11 @@ pub fn query_ime_state() -> Option<ImeState> {
 
     let conv_mode = send_ime_control(ime_hwnd, IMC_GETCONVERSIONMODE)?;
     if (conv_mode & IME_CMODE_NATIVE) != 0 {
-        Some(ImeState::Chinese)
+        if is_traditional_chinese_charset() {
+            Some(ImeState::ChineseTraditional)
+        } else {
+            Some(ImeState::ChineseSimplified)
+        }
     } else {
         Some(ImeState::English)
     }

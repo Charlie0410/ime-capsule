@@ -307,8 +307,23 @@ fn build_ico(sizes: &[u32]) -> Vec<u8> {
     ico
 }
 
+fn emit_git_hash() {
+    println!("cargo:rerun-if-changed=.git/HEAD");
+    println!("cargo:rerun-if-changed=.git/refs/heads/main");
+    let hash = std::process::Command::new("git")
+        .args(["rev-parse", "--short=6", "HEAD"])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| env::var("CARGO_PKG_VERSION").unwrap_or_else(|_| "0.0.0".to_string()));
+    println!("cargo:rustc-env=IME_GIT_HASH={}", hash);
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    emit_git_hash();
 
     if env::var("CARGO_CFG_TARGET_OS").as_deref() != Ok("windows") {
         return;

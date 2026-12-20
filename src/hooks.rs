@@ -20,6 +20,9 @@ static TARGET_HWND: AtomicIsize = AtomicIsize::new(0);
 static OVERLAY_VISIBLE: AtomicBool = AtomicBool::new(false);
 static SHIFT_PRESSED: AtomicBool = AtomicBool::new(false);
 static SHIFT_SOLO: AtomicBool = AtomicBool::new(false);
+static CTRL_SHIFT_F_ARMED: AtomicBool = AtomicBool::new(false);
+
+const VK_F: u16 = 0x46;
 
 pub fn set_overlay_visible(visible: bool) {
     OVERLAY_VISIBLE.store(visible, Ordering::Release);
@@ -168,6 +171,23 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                     SHIFT_SOLO.store(false, Ordering::Release);
                 }
 
+                // Arm Ctrl+Shift+F (Microsoft Pinyin Simplified/Traditional toggle).
+                if vk == VK_F {
+                    let ctrl_held = is_key_down(VK_CONTROL.0)
+                        || is_key_down(VK_LCONTROL.0)
+                        || is_key_down(VK_RCONTROL.0);
+                    let shift_held = is_key_down(VK_SHIFT.0)
+                        || is_key_down(VK_LSHIFT.0)
+                        || is_key_down(VK_RSHIFT.0);
+                    let alt_held = is_key_down(VK_MENU.0)
+                        || is_key_down(VK_LMENU.0)
+                        || is_key_down(VK_RMENU.0);
+                    let win_held = is_key_down(VK_LWIN.0) || is_key_down(VK_RWIN.0);
+                    if ctrl_held && shift_held && !alt_held && !win_held {
+                        CTRL_SHIFT_F_ARMED.store(true, Ordering::Release);
+                    }
+                }
+
                 // Zero-overhead fast path: skip completely when capsule is hidden.
                 if msg == WM_KEYDOWN
                     && OVERLAY_VISIBLE.load(Ordering::Acquire)
@@ -186,6 +206,11 @@ unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARA
                 }
             }
             WM_KEYUP | WM_SYSKEYUP => {
+                if (vk == VK_F || is_ctrl || is_shift)
+                    && CTRL_SHIFT_F_ARMED.swap(false, Ordering::AcqRel)
+                {
+                    post_check(false);
+                }
                 if is_shift {
                     SHIFT_PRESSED.store(false, Ordering::Release);
                     let solo = SHIFT_SOLO.swap(false, Ordering::AcqRel);
