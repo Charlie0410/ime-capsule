@@ -92,7 +92,7 @@ fn main() {
         let hwnd = overlay.hwnd;
 
         let caret = CaretLocator::new();
-        let tray = TrayManager::new(hwnd);
+        let tray = TrayManager::new(hwnd, hinstance);
         let lang = load_language();
 
         APP.with(|cell| {

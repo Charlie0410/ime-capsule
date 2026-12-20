@@ -30,6 +30,7 @@ fn project_contains_no_cdot() {
     let mut violations = Vec::new();
 
     scan_path(&manifest_dir.join("Cargo.toml"), &mut violations);
+    scan_path(&manifest_dir.join("build.rs"), &mut violations);
     scan_path(&manifest_dir.join("src"), &mut violations);
     scan_path(&manifest_dir.join("tests"), &mut violations);
 

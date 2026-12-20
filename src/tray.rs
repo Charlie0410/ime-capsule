@@ -1,4 +1,4 @@
-use windows::Win32::Foundation::{HWND, POINT};
+use windows::Win32::Foundation::{HINSTANCE, HWND, POINT};
 use windows::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateBitmap, CreateDIBSection, DIB_RGB_COLORS,
     DeleteObject, HBITMAP,
@@ -12,7 +12,8 @@ use windows::Win32::UI::Shell::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
-    HICON, ICONINFO, MF_CHECKED, MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED,
+    GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON,
     SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
     TrackPopupMenu, WM_APP,
 };
@@ -45,8 +46,23 @@ pub struct TrayManager {
 }
 
 impl TrayManager {
-    pub fn new(hwnd: HWND) -> Self {
-        let icon = unsafe { create_capsule_tray_icon() };
+    pub fn new(hwnd: HWND, hinstance: HINSTANCE) -> Self {
+        let icon = unsafe {
+            let cx = GetSystemMetrics(SM_CXSMICON).max(16);
+            let cy = GetSystemMetrics(SM_CYSMICON).max(16);
+            LoadImageW(
+                Some(hinstance),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                cx,
+                cy,
+                LR_DEFAULTCOLOR,
+            )
+            .ok()
+            .map(|h| HICON(h.0))
+            .filter(|h| !h.is_invalid())
+            .unwrap_or_else(|| create_capsule_tray_icon())
+        };
         let mut nid = NOTIFYICONDATAW {
             cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
             hWnd: hwnd,

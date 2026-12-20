@@ -29,10 +29,11 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, IsWindow, RegisterClassExW, SW_RESTORE, SW_SHOW, SetForegroundWindow,
-    SetWindowPos, SetWindowTextW, ShowWindow, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE,
-    WM_DESTROY, WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED,
-    WS_SYSMENU,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
+    HICON, IMAGE_ICON, IsWindow, LR_DEFAULTCOLOR, LoadImageW, RegisterClassExW, SM_CXICON,
+    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowPos,
+    SetWindowTextW, ShowWindow, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE, WM_DESTROY,
+    WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
@@ -70,10 +71,38 @@ fn ensure_class(hinstance: HINSTANCE) -> bool {
         if *cell.borrow() {
             return true;
         }
+        let icon_lg = unsafe {
+            LoadImageW(
+                Some(hinstance),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                LR_DEFAULTCOLOR,
+            )
+            .ok()
+            .map(|h| HICON(h.0))
+            .unwrap_or_default()
+        };
+        let icon_sm = unsafe {
+            LoadImageW(
+                Some(hinstance),
+                PCWSTR(1 as *const u16),
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR,
+            )
+            .ok()
+            .map(|h| HICON(h.0))
+            .unwrap_or_default()
+        };
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
             lpfnWndProc: Some(about_wnd_proc),
             hInstance: hinstance,
+            hIcon: icon_lg,
+            hIconSm: icon_sm,
             lpszClassName: ABOUT_CLASS_NAME,
             ..Default::default()
         };
