@@ -1,5 +1,8 @@
 use std::sync::atomic::{AtomicBool, AtomicIsize, Ordering};
+use std::sync::mpsc::{self, SyncSender};
+use std::thread::{self, JoinHandle};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::Accessibility::{HWINEVENTHOOK, SetWinEventHook, UnhookWinEvent};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, VK_BACK, VK_CAPITAL, VK_CONTROL, VK_DELETE, VK_LCONTROL, VK_LMENU,
@@ -7,10 +10,10 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
     VK_SPACE, VK_TAB,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, HHOOK, KBDLLHOOKSTRUCT,
-    LLKHF_INJECTED, PostMessageW, SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL,
-    WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_SYSKEYDOWN,
-    WM_SYSKEYUP,
+    CallNextHookEx, EVENT_OBJECT_FOCUS, EVENT_SYSTEM_FOREGROUND, GetMessageW, KBDLLHOOKSTRUCT,
+    LLKHF_INJECTED, MSG, PM_NOREMOVE, PeekMessageW, PostMessageW, PostThreadMessageW,
+    SetWindowsHookExW, UnhookWindowsHookEx, WH_KEYBOARD_LL, WINEVENT_OUTOFCONTEXT,
+    WINEVENT_SKIPOWNPROCESS, WM_APP, WM_KEYDOWN, WM_KEYUP, WM_QUIT, WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 pub const WM_APP_IME_CHECK: u32 = WM_APP + 1;
@@ -28,8 +31,65 @@ pub fn set_overlay_visible(visible: bool) {
     OVERLAY_VISIBLE.store(visible, Ordering::Release);
 }
 
+/// Low-level keyboard hook on its own thread. Every keystroke in the system waits for the
+/// hook's thread to respond, so it must not share the UI thread, which blocks on IME and
+/// caret queries. Slow responses also make Windows silently remove the hook.
+struct KeyboardHook {
+    thread_id: u32,
+    thread: Option<JoinHandle<()>>,
+}
+
+impl KeyboardHook {
+    fn install() -> Result<Self, &'static str> {
+        let (ready_tx, ready_rx) = mpsc::sync_channel(1);
+        let thread = thread::Builder::new()
+            .name("ime-kb-hook".to_string())
+            .spawn(move || keyboard_hook_thread(ready_tx))
+            .map_err(|_| "keyboard hook thread failed to start")?;
+        let thread_id = ready_rx
+            .recv()
+            .map_err(|_| "keyboard hook thread stopped")??;
+        Ok(Self {
+            thread_id,
+            thread: Some(thread),
+        })
+    }
+}
+
+impl Drop for KeyboardHook {
+    fn drop(&mut self) {
+        // If the thread cannot be told to stop, do not wait for it.
+        let posted =
+            unsafe { PostThreadMessageW(self.thread_id, WM_QUIT, WPARAM(0), LPARAM(0)) }.is_ok();
+        if let Some(thread) = self.thread.take().filter(|_| posted) {
+            let _ = thread.join();
+        }
+    }
+}
+
+fn keyboard_hook_thread(ready_tx: SyncSender<Result<u32, &'static str>>) {
+    unsafe {
+        let mut msg = MSG::default();
+        // Creates this thread's message queue before its id is shared, so WM_QUIT cannot be lost.
+        let _ = PeekMessageW(&mut msg, None, 0, 0, PM_NOREMOVE);
+
+        let hook = match SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0) {
+            Ok(hook) => hook,
+            Err(_) => {
+                let _ = ready_tx.send(Err("SetWindowsHookExW failed"));
+                return;
+            }
+        };
+        let _ = ready_tx.send(Ok(GetCurrentThreadId()));
+
+        // Hook callbacks are delivered while this thread waits for messages.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {}
+        let _ = UnhookWindowsHookEx(hook);
+    }
+}
+
 pub struct EventHooks {
-    kb_hook: HHOOK,
+    _keyboard: KeyboardHook,
     fg_hook: HWINEVENTHOOK,
     focus_hook: HWINEVENTHOOK,
 }
@@ -38,10 +98,9 @@ impl EventHooks {
     pub fn install(overlay_hwnd: HWND) -> Result<Self, &'static str> {
         TARGET_HWND.store(overlay_hwnd.0 as isize, Ordering::Release);
 
-        unsafe {
-            let kb_hook = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0)
-                .map_err(|_| "SetWindowsHookExW failed")?;
+        let keyboard = KeyboardHook::install()?;
 
+        unsafe {
             let fg_hook = SetWinEventHook(
                 EVENT_SYSTEM_FOREGROUND,
                 EVENT_SYSTEM_FOREGROUND,
@@ -62,7 +121,7 @@ impl EventHooks {
             );
 
             Ok(Self {
-                kb_hook,
+                _keyboard: keyboard,
                 fg_hook,
                 focus_hook,
             })
@@ -73,9 +132,6 @@ impl EventHooks {
 impl Drop for EventHooks {
     fn drop(&mut self) {
         unsafe {
-            if !self.kb_hook.is_invalid() {
-                let _ = UnhookWindowsHookEx(self.kb_hook);
-            }
             if !self.fg_hook.is_invalid() {
                 let _ = UnhookWinEvent(self.fg_hook);
             }
