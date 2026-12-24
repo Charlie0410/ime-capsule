@@ -2,6 +2,8 @@ use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::w;
 
+use crate::capsule_shape::{ACCENT_BOTTOM, ACCENT_TOP};
+
 #[derive(Debug, Clone, Copy)]
 pub struct Palette {
     pub bg_top: D2D1_COLOR_F,
@@ -11,20 +13,14 @@ pub struct Palette {
     pub shadow_alpha: f32,
 }
 
-// Refined macOS-style vertical sheen anchored on #0075EB.
-const ACCENT_TOP: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 10.0 / 255.0,
-    g: 126.0 / 255.0,
-    b: 242.0 / 255.0,
-    a: 1.0,
-};
-
-const ACCENT_BOTTOM: D2D1_COLOR_F = D2D1_COLOR_F {
-    r: 0.0,
-    g: 117.0 / 255.0,
-    b: 235.0 / 255.0,
-    a: 1.0,
-};
+const fn opaque(rgb: (f32, f32, f32)) -> D2D1_COLOR_F {
+    D2D1_COLOR_F {
+        r: rgb.0,
+        g: rgb.1,
+        b: rgb.2,
+        a: 1.0,
+    }
+}
 
 const WHITE_TEXT: D2D1_COLOR_F = D2D1_COLOR_F {
     r: 1.0,
@@ -37,8 +33,8 @@ impl Palette {
     pub fn for_system() -> Self {
         let is_dark = !system_uses_light_theme();
         Self {
-            bg_top: ACCENT_TOP,
-            bg_bottom: ACCENT_BOTTOM,
+            bg_top: opaque(ACCENT_TOP),
+            bg_bottom: opaque(ACCENT_BOTTOM),
             text: WHITE_TEXT,
             shadow_rgb: (0.0, 0.0, 0.0),
             shadow_alpha: if is_dark { 0.38 } else { 0.28 },

@@ -2,6 +2,7 @@
 
 mod about;
 mod animation;
+mod capsule_shape;
 mod caret;
 mod hooks;
 mod i18n;

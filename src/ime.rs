@@ -134,13 +134,23 @@ pub fn query_ime_state() -> Option<ImeState> {
     }
 
     let conv_mode = send_ime_control(ime_hwnd, IMC_GETCONVERSIONMODE)?;
+    Some(state_for_conversion_mode(
+        conv_mode,
+        hkl.0 as usize as u16,
+        is_traditional_chinese_charset,
+    ))
+}
+
+/// State of an open Chinese IME: its own English mode, or Chinese in the layout's variant.
+fn state_for_conversion_mode(
+    conv_mode: usize,
+    lang_id: u16,
+    pinyin_outputs_traditional: impl FnOnce() -> bool,
+) -> ImeState {
     if (conv_mode & IME_CMODE_NATIVE) != 0 {
-        Some(chinese_state(
-            hkl.0 as usize as u16,
-            is_traditional_chinese_charset,
-        ))
+        chinese_state(lang_id, pinyin_outputs_traditional)
     } else {
-        Some(ImeState::English)
+        ImeState::English
     }
 }
 
@@ -227,5 +237,20 @@ mod tests {
                 ImeState::ChineseTraditional
             );
         }
+    }
+
+    #[test]
+    fn ime_english_mode_is_english_for_every_layout() {
+        for lang_id in [0x0804, 0x0404] {
+            // Full-width and symbol bits set, native bit clear.
+            assert_eq!(
+                state_for_conversion_mode(0x0408, lang_id, || true),
+                ImeState::English
+            );
+        }
+        assert_eq!(
+            state_for_conversion_mode(0x0401, 0x0804, || false),
+            ImeState::ChineseSimplified
+        );
     }
 }

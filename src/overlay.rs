@@ -32,6 +32,9 @@ use windows::core::{PCWSTR, w};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use crate::animation::{AnimFrame, CapsuleAnimator, Phase};
+use crate::capsule_shape::{
+    apply_rim_light, build_continuous_quadrant_polyline, eval_continuous_pill_sdf, lerp_f,
+};
 use crate::caret::{CaretAnchor, clamp_to_monitor};
 use crate::ime::ImeState;
 use crate::theme::Palette;
@@ -42,30 +45,7 @@ pub const CANVAS_H_DIP: f32 = 48.0;
 pub const PILL_W_DIP: f32 = 28.6;
 pub const PILL_H_DIP: f32 = 22.0;
 
-// Apple/macOS G2 continuous-curvature corner constants (3-cubic-Bezier formula).
-const CC_EXT: f32 = 1.528665;
-const CC_C1: f32 = 1.088493;
-const CC_C2: f32 = 0.868407;
-const CC_P1_A: f32 = 0.631494;
-const CC_P1_B: f32 = 0.074911;
-const CC_C3_A: f32 = 0.372824;
-const CC_C3_B: f32 = 0.169060;
-
-// Approved directional rim-lighting constants (top main light + cool-white bottom bounce).
-const LIGHT_X: f32 = -0.12;
-const LIGHT_Y: f32 = -0.993;
 const RIM_WIDTH_DIP: f32 = 1.05;
-const TOP_DIFFUSE_POW: f32 = 1.8;
-const TOP_DIFFUSE_STRENGTH: f32 = 0.22;
-const SPEC_POW: f32 = 6.0;
-const SPEC_STRENGTH: f32 = 0.34;
-const BOT_BOUNCE_RGB: (f32, f32, f32) = (200.0 / 255.0, 228.0 / 255.0, 255.0 / 255.0); // #C8E4FF
-const BOT_BOUNCE_POW: f32 = 2.4;
-const BOT_BOUNCE_STRENGTH: f32 = 0.15;
-const SIDE_GLOW_STRENGTH: f32 = 0.04;
-
-// Sample points per corner quadrant for exact SDF distance + normal evaluation.
-const CORNER_SAMPLES_PER_SEG: usize = 8;
 
 pub const OVERLAY_CLASS_NAME: PCWSTR = w!("ImeCapsuleOverlayWindow");
 
@@ -285,7 +265,7 @@ impl OverlayApp {
         }
     }
 
-    /// Statically bakes the 3 state sprites (拼 / EN / padlock+A) at the current DPI:
+    /// Statically bakes the state sprites (汉 / 漢 / EN / padlock+A) at the current DPI:
     /// continuous Gaussian SDF shadow + G2 squircle body + directional rim lighting + glyph.
     /// A sprite that fails to bake stays `None`, which makes the next draw recreate the target.
     fn bake_sprites(&mut self) {
@@ -738,159 +718,6 @@ impl Drop for OverlayApp {
     }
 }
 
-#[inline]
-fn cubic_bezier(
-    p0: (f32, f32),
-    p1: (f32, f32),
-    p2: (f32, f32),
-    p3: (f32, f32),
-    t: f32,
-) -> (f32, f32) {
-    let it = 1.0 - t;
-    let it2 = it * it;
-    let t2 = t * t;
-    let b0 = it2 * it;
-    let b1 = 3.0 * it2 * t;
-    let b2 = 3.0 * it * t2;
-    let b3 = t2 * t;
-    (
-        b0 * p0.0 + b1 * p1.0 + b2 * p2.0 + b3 * p3.0,
-        b0 * p0.1 + b1 * p1.1 + b2 * p2.1 + b3 * p3.1,
-    )
-}
-
-/// Samples the top-right quadrant of an Apple G2 continuous-curvature rectangle
-/// centered at the origin, ordered from top straight edge to right straight edge.
-fn build_continuous_quadrant_polyline(half_w: f32, half_h: f32) -> Vec<(f32, f32)> {
-    let r = (half_w / CC_EXT).min(half_h / CC_EXT);
-    let ext = r * CC_EXT;
-    let vx = half_w;
-    let vy = -half_h;
-
-    let mut pts = Vec::with_capacity(2 + CORNER_SAMPLES_PER_SEG * 3);
-    pts.push((0.0, -half_h));
-
-    let segs = [
-        (
-            (vx - ext, vy),
-            (vx - r * CC_C1, vy),
-            (vx - r * CC_C2, vy),
-            (vx - r * CC_P1_A, vy + r * CC_P1_B),
-        ),
-        (
-            (vx - r * CC_P1_A, vy + r * CC_P1_B),
-            (vx - r * CC_C3_A, vy + r * CC_C3_B),
-            (vx - r * CC_C3_B, vy + r * CC_C3_A),
-            (vx - r * CC_P1_B, vy + r * CC_P1_A),
-        ),
-        (
-            (vx - r * CC_P1_B, vy + r * CC_P1_A),
-            (vx, vy + r * CC_C2),
-            (vx, vy + r * CC_C1),
-            (vx, vy + ext),
-        ),
-    ];
-
-    for (p0, p1, p2, p3) in segs {
-        for i in 0..=CORNER_SAMPLES_PER_SEG {
-            let t = i as f32 / CORNER_SAMPLES_PER_SEG as f32;
-            let p = cubic_bezier(p0, p1, p2, p3, t);
-            if pts.last() != Some(&p) {
-                pts.push(p);
-            }
-        }
-    }
-    pts.push((half_w, 0.0));
-    pts
-}
-
-/// Evaluates signed distance (negative inside) and outward unit normal for the
-/// G2 continuous-curvature pill centered at (0, 0) using 4-way quadrant symmetry.
-fn eval_continuous_pill_sdf(
-    x: f32,
-    y: f32,
-    half_w: f32,
-    half_h: f32,
-    quad: &[(f32, f32)],
-) -> (f32, f32, f32) {
-    let sx = if x < 0.0 { -1.0 } else { 1.0 };
-    // `qy = -y.abs()` keeps the sign of `y < 0`, so mirror only when `y >= 0`.
-    let sy = if y < 0.0 { 1.0 } else { -1.0 };
-    // Map into first quadrant where x >= 0 and y <= 0 (top-right).
-    let qx = x.abs();
-    let qy = -y.abs();
-
-    let mut best_d2 = f32::MAX;
-    let mut best_cx = half_w;
-    let mut best_cy = 0.0;
-
-    for w in quad.windows(2) {
-        let (ax, ay) = w[0];
-        let (bx, by) = w[1];
-        let abx = bx - ax;
-        let aby = by - ay;
-        let ab2 = abx * abx + aby * aby;
-        let t = if ab2 > 1e-10 {
-            (((qx - ax) * abx + (qy - ay) * aby) / ab2).clamp(0.0, 1.0)
-        } else {
-            0.0
-        };
-        let cx = ax + t * abx;
-        let cy = ay + t * aby;
-        let dx = qx - cx;
-        let dy = qy - cy;
-        let d2 = dx * dx + dy * dy;
-        if d2 < best_d2 {
-            best_d2 = d2;
-            best_cx = cx;
-            best_cy = cy;
-        }
-    }
-
-    // Determine inside/outside via exact horizontal segment intersection in top-right quadrant.
-    let inside = if qx > half_w || qy < -half_h {
-        false
-    } else {
-        let mut inside_flag = true;
-        for w in quad.windows(2) {
-            let (ax, ay) = w[0];
-            let (bx, by) = w[1];
-            if (ay <= qy && qy <= by) || (by <= qy && qy <= ay) {
-                if (by - ay).abs() > 1e-6 {
-                    let frac = (qy - ay) / (by - ay);
-                    let ix = ax + frac * (bx - ax);
-                    if qx > ix {
-                        inside_flag = false;
-                        break;
-                    }
-                }
-            }
-        }
-        inside_flag
-    };
-
-    let dist = best_d2.sqrt();
-    let sdf = if inside { -dist } else { dist };
-
-    // Outward normal in quadrant space, then mirrored back to full space.
-    let (mut nx, mut ny) = if dist > 1e-5 {
-        let vx = qx - best_cx;
-        let vy = qy - best_cy;
-        let sign = if inside { -1.0 } else { 1.0 };
-        (vx * sign / dist, vy * sign / dist)
-    } else {
-        (0.0, -1.0)
-    };
-    nx *= sx;
-    ny *= sy;
-    (sdf, nx, ny)
-}
-
-#[inline]
-fn lerp_f(a: f32, b: f32, t: f32) -> f32 {
-    a + (b - a) * t
-}
-
 /// Pure-Rust static baker for the G2 continuous-curvature capsule with:
 /// - Smooth continuous Gaussian SDF shadow (zero banding)
 /// - Approved macOS directional rim lighting (top main light + cool-white bottom bounce)
@@ -912,11 +739,6 @@ pub fn bake_rim_lit_pill_bgra(
     let px_to_dip_x = canvas_w_dip / px_w as f32;
     let px_to_dip_y = canvas_h_dip / px_h as f32;
     let aa_width = px_to_dip_x.max(px_to_dip_y) * 0.85;
-
-    // Normalize main light direction (-0.12, -0.993).
-    let l_len = (LIGHT_X * LIGHT_X + LIGHT_Y * LIGHT_Y).sqrt();
-    let lx = LIGHT_X / l_len;
-    let ly = LIGHT_Y / l_len;
 
     for py in 0..px_h {
         let y_dip = (py as f32 + 0.5) * px_to_dip_y - canvas_h_dip * 0.5;
@@ -940,32 +762,11 @@ pub fn bake_rim_lit_pill_bgra(
             let (sdf, nx, ny) = eval_continuous_pill_sdf(x_dip, y_dip, half_w, half_h, &quad);
             let cov = (0.5 - sdf / aa_width).clamp(0.0, 1.0);
 
-            let (mut fg_r, mut fg_g, mut fg_b) = (base_r, base_g, base_b);
+            let mut fg = (base_r, base_g, base_b);
             if cov > 0.0 && sdf <= aa_width {
-                let inside_dist = (-sdf).max(0.0);
-                if inside_dist < RIM_WIDTH_DIP {
-                    let u = (1.0 - inside_dist / RIM_WIDTH_DIP).clamp(0.0, 1.0);
-                    let band = u * u * (3.0 - 2.0 * u);
-
-                    let ndotl = (nx * lx + ny * ly).max(0.0);
-                    let top_diff = ndotl.powf(TOP_DIFFUSE_POW) * TOP_DIFFUSE_STRENGTH;
-                    let top_spec = ndotl.powf(SPEC_POW) * SPEC_STRENGTH;
-                    let top_white = (top_diff + top_spec) * band;
-
-                    let bot_bounce = ny.max(0.0).powf(BOT_BOUNCE_POW) * BOT_BOUNCE_STRENGTH * band;
-                    let side_glow = (1.0 - ny.abs()).max(0.0).powf(1.5) * SIDE_GLOW_STRENGTH * band;
-
-                    let w_mix = (top_white + side_glow).clamp(0.0, 1.0);
-                    fg_r = fg_r + (1.0 - fg_r) * w_mix;
-                    fg_g = fg_g + (1.0 - fg_g) * w_mix;
-                    fg_b = fg_b + (1.0 - fg_b) * w_mix;
-
-                    let b_mix = bot_bounce.clamp(0.0, 1.0);
-                    fg_r = fg_r + (BOT_BOUNCE_RGB.0 - fg_r) * b_mix;
-                    fg_g = fg_g + (BOT_BOUNCE_RGB.1 - fg_g) * b_mix;
-                    fg_b = fg_b + (BOT_BOUNCE_RGB.2 - fg_b) * b_mix;
-                }
+                fg = apply_rim_light(fg, sdf, RIM_WIDTH_DIP, nx, ny);
             }
+            let (fg_r, fg_g, fg_b) = fg;
 
             // Porter-Duff source-over: premultiplied pill over premultiplied shadow.
             let sr = palette.shadow_rgb.0 * sh_a;

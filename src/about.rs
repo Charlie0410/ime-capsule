@@ -503,7 +503,7 @@ fn paint_about(hwnd: HWND) {
             }
 
             if let Ok(secondary_brush) = target.CreateSolidColorBrush(&fg_secondary, None) {
-                let version_str = format!("{}{}", s.about_version_prefix, env!("IME_GIT_HASH"));
+                let version_str = format!("{}{}", s.about_version_prefix, env!("IME_VERSION"));
                 let version: Vec<u16> = version_str.encode_utf16().collect();
                 let ver_rect = D2D_RECT_F {
                     left: 16.0,

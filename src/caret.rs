@@ -151,6 +151,27 @@ pub fn clamp_to_monitor(
         }
     };
 
+    place_in_work_area(
+        anchor,
+        work,
+        canvas_w,
+        canvas_h,
+        pill_pad_x_px,
+        pill_pad_y_px,
+        dpi,
+    )
+}
+
+/// Placement logic of [`clamp_to_monitor`] for a known work area.
+fn place_in_work_area(
+    anchor: CaretAnchor,
+    work: RECT,
+    canvas_w: i32,
+    canvas_h: i32,
+    pill_pad_x_px: i32,
+    pill_pad_y_px: i32,
+    dpi: u32,
+) -> (i32, i32) {
     let dpi_scale = dpi as f32 / 96.0;
     let gap_x = ((if anchor.from_cursor { 14.0 } else { 8.0 }) * dpi_scale).round() as i32;
 
@@ -436,5 +457,65 @@ mod tests {
         let (tx, rx) = mpsc::channel();
         tx.send(response(1, 111)).unwrap();
         assert!(recv_matching(&rx, 2, Duration::from_millis(20)).is_none());
+    }
+
+    const WORK: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    // Canvas and padding of the 28.6 x 22 dip pill at 96 DPI.
+    const CANVAS: (i32, i32) = (62, 48);
+    const PAD: (i32, i32) = (17, 13);
+
+    /// Returns the visible pill's (left, top, right, bottom) for an anchor.
+    fn pill_at(x: i32, y: i32, from_cursor: bool, work: RECT) -> (i32, i32, i32, i32) {
+        let anchor = CaretAnchor {
+            x,
+            y,
+            height: 18,
+            from_cursor,
+        };
+        let (wx, wy) = place_in_work_area(anchor, work, CANVAS.0, CANVAS.1, PAD.0, PAD.1, 96);
+        (
+            wx + PAD.0,
+            wy + PAD.1,
+            wx + CANVAS.0 - PAD.0,
+            wy + CANVAS.1 - PAD.1,
+        )
+    }
+
+    #[test]
+    fn pill_sits_right_of_the_anchor_and_centered_on_it() {
+        let (left, top, _, bottom) = pill_at(500, 500, false, WORK);
+        assert_eq!(left, 508);
+        assert_eq!((top + bottom) / 2, 509);
+        assert_eq!(pill_at(500, 500, true, WORK).0, 514);
+    }
+
+    #[test]
+    fn pill_flips_left_near_the_right_edge() {
+        let (_, _, right, _) = pill_at(1900, 500, false, WORK);
+        assert_eq!(right, 1892);
+    }
+
+    #[test]
+    fn pill_stays_inside_the_work_area() {
+        let second_monitor = RECT {
+            left: -1920,
+            top: -200,
+            right: 0,
+            bottom: 840,
+        };
+        for work in [WORK, second_monitor] {
+            for x in [work.left, work.right - 1] {
+                for y in [work.top, work.bottom - 1] {
+                    let (left, top, right, bottom) = pill_at(x, y, false, work);
+                    assert!(left >= work.left && right <= work.right, "x={x} y={y}");
+                    assert!(top >= work.top && bottom <= work.bottom, "x={x} y={y}");
+                }
+            }
+        }
     }
 }
