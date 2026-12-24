@@ -11,9 +11,12 @@ mod theme;
 mod tray;
 
 use std::cell::RefCell;
-use std::time::Instant;
+use std::process::ExitCode;
+use std::sync::OnceLock;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
 use windows::Win32::UI::HiDpi::{
@@ -21,10 +24,10 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PostQuitMessage,
-    RegisterClassExW, SetTimer, TranslateMessage, WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
     WM_TIMER, WNDCLASSEXW,
 };
-use windows::core::w;
+use windows::core::{PCWSTR, w};
 
 use crate::animation::Phase;
 use crate::caret::CaretLocator;
@@ -34,15 +37,20 @@ use crate::ime::{is_fullscreen_active, query_ime_state};
 use crate::overlay::{OVERLAY_CLASS_NAME, OverlayApp};
 use crate::tray::{
     CMD_ABOUT, CMD_AUTOSTART, CMD_EXIT, CMD_LANG_EN, CMD_LANG_ZH_HANS, CMD_LANG_ZH_HANT,
-    TrayManager, WM_APP_TRAY, toggle_autostart,
+    TrayManager, WM_APP_TRAY, add_tray_icon, show_menu, toggle_autostart,
 };
 
 const TIMER_DEBOUNCE: usize = 1;
 const TIMER_ANIM: usize = 2;
 const TIMER_HOLD: usize = 3;
+const TIMER_TRAY_RETRY: usize = 4;
 
 const DEBOUNCE_MS: u32 = 40;
 const ANIM_INTERVAL_MS: u32 = 16;
+const TRAY_RETRY_MS: u32 = 3000;
+
+const STARTUP_ATTEMPTS: u32 = 4;
+const STARTUP_RETRY_DELAY: Duration = Duration::from_secs(3);
 
 struct AppState {
     hinstance: HINSTANCE,
@@ -56,7 +64,47 @@ struct AppState {
 thread_local! {
     static APP: RefCell<Option<AppState>> = const { RefCell::new(None) };
 }
-fn main() {
+
+/// Message Explorer broadcasts when its taskbar is (re)created and tray icons must be re-added.
+static TASKBAR_CREATED: OnceLock<u32> = OnceLock::new();
+
+/// Runs `f` on the app state. Returns `None` before startup finishes, after shutdown begins,
+/// or if a nested message arrives while the state is already borrowed.
+fn with_app<R>(f: impl FnOnce(&mut AppState) -> R) -> Option<R> {
+    APP.with(|cell| cell.try_borrow_mut().ok()?.as_mut().map(f))
+}
+
+/// Retries a startup step that can fail transiently, e.g. while the session is still loading.
+fn retry<T>(
+    attempts: u32,
+    delay: Duration,
+    mut step: impl FnMut() -> Result<T, &'static str>,
+) -> Result<T, &'static str> {
+    let mut attempt = 1;
+    loop {
+        match step() {
+            Err(_) if attempt < attempts => {
+                attempt += 1;
+                std::thread::sleep(delay);
+            }
+            result => return result,
+        }
+    }
+}
+
+/// Failures stay silent for the user: a debugger line and a non-zero exit code only.
+fn main() -> ExitCode {
+    match run() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(reason) => {
+            let line: Vec<u16> = format!("ime-capsule: {reason}\n\0").encode_utf16().collect();
+            unsafe { OutputDebugStringW(PCWSTR(line.as_ptr())) };
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run() -> Result<(), &'static str> {
     unsafe {
         // Must be called before creating any window for crisp cross-monitor scaling.
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -64,13 +112,13 @@ fn main() {
         // Enforce single instance.
         let _mutex = CreateMutexW(None, false, w!("Local\\ime-capsule-single-instance"));
         if GetLastError() == ERROR_ALREADY_EXISTS {
-            return;
+            return Ok(());
         }
 
-        let hinstance = match GetModuleHandleW(None) {
-            Ok(h) => h.into(),
-            Err(_) => return,
-        };
+        let hinstance: HINSTANCE = GetModuleHandleW(None)
+            .map_err(|_| "GetModuleHandleW failed")?
+            .into();
+        let _ = TASKBAR_CREATED.set(RegisterWindowMessageW(w!("TaskbarCreated")));
 
         let wc = WNDCLASSEXW {
             cbSize: core::mem::size_of::<WNDCLASSEXW>() as u32,
@@ -80,15 +128,19 @@ fn main() {
             ..Default::default()
         };
         if RegisterClassExW(&wc) == 0 {
-            return;
+            return Err("RegisterClassExW failed");
         }
 
-        let mut overlay = match OverlayApp::new(hinstance, Some(wnd_proc)) {
-            Ok(o) => o,
-            Err(_) => return,
-        };
+        let mut overlay = retry(STARTUP_ATTEMPTS, STARTUP_RETRY_DELAY, || {
+            OverlayApp::new(hinstance)
+        })?;
         overlay.last_reported_state = query_ime_state();
         let hwnd = overlay.hwnd;
+
+        // Before the tray icon appears, so a failed start leaves nothing on screen.
+        let _hooks = retry(STARTUP_ATTEMPTS, STARTUP_RETRY_DELAY, || {
+            EventHooks::install(hwnd)
+        })?;
 
         let caret = CaretLocator::new();
         let tray = TrayManager::new(hwnd, hinstance);
@@ -105,30 +157,39 @@ fn main() {
             });
         });
 
-        let _hooks = match EventHooks::install(hwnd) {
-            Ok(h) => h,
-            Err(_) => return,
-        };
+        ensure_tray_icon(hwnd);
 
         let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+        // GetMessageW returns -1 on error, which must end the loop too.
+        while GetMessageW(&mut msg, None, 0, 0).0 > 0 {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
         }
 
-        APP.with(|cell| {
-            *cell.borrow_mut() = None;
-        });
+        // Release the borrow before dropping: removing the tray icon can dispatch messages.
+        let app = APP.with(|cell| cell.borrow_mut().take());
+        drop(app);
+    }
+    Ok(())
+}
+
+/// Adds the tray icon, retrying on a timer while the taskbar is not ready.
+fn ensure_tray_icon(hwnd: HWND) {
+    let Some(icon) = with_app(|s| s.tray.icon()) else {
+        return;
+    };
+    unsafe {
+        if add_tray_icon(hwnd, icon) {
+            let _ = KillTimer(Some(hwnd), TIMER_TRAY_RETRY);
+        } else {
+            let _ = SetTimer(Some(hwnd), TIMER_TRAY_RETRY, TRAY_RETRY_MS, None);
+        }
     }
 }
 
 fn set_language(lang: Language) {
     save_language(lang);
-    APP.with(|cell| {
-        if let Some(s) = cell.borrow_mut().as_mut() {
-            s.lang = lang;
-        }
-    });
+    with_app(|s| s.lang = lang);
     about::update_language(lang);
 }
 
@@ -217,15 +278,15 @@ unsafe extern "system" fn wnd_proc(
     wparam: WPARAM,
     lparam: LPARAM,
 ) -> LRESULT {
+    if msg != 0 && TASKBAR_CREATED.get() == Some(&msg) {
+        ensure_tray_icon(hwnd);
+        return LRESULT(0);
+    }
     match msg {
         WM_APP_IME_CHECK => {
             let is_focus_event = wparam.0 != 0;
             if !is_focus_event {
-                APP.with(|cell| {
-                    if let Some(state) = cell.borrow_mut().as_mut() {
-                        state.pending_from_hotkey = true;
-                    }
-                });
+                with_app(|state| state.pending_from_hotkey = true);
             }
             unsafe {
                 let _ = SetTimer(Some(hwnd), TIMER_DEBOUNCE, DEBOUNCE_MS, None);
@@ -233,17 +294,15 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_APP_EARLY_DISMISS => {
-            APP.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    let phase = state.overlay.animator.phase();
-                    if phase == Phase::Entering || phase == Phase::Holding {
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), TIMER_HOLD);
-                        }
-                        state.overlay.animator.begin_fast_exit(Instant::now());
-                        unsafe {
-                            let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
-                        }
+            with_app(|state| {
+                let phase = state.overlay.animator.phase();
+                if phase == Phase::Entering || phase == Phase::Holding {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+                    }
+                    state.overlay.animator.begin_fast_exit(Instant::now());
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
                     }
                 }
             });
@@ -251,11 +310,11 @@ unsafe extern "system" fn wnd_proc(
         }
         WM_TIMER => {
             let timer_id = wparam.0;
-            APP.with(|cell| {
-                let mut guard = cell.borrow_mut();
-                let Some(state) = guard.as_mut() else {
-                    return;
-                };
+            if timer_id == TIMER_TRAY_RETRY {
+                ensure_tray_icon(hwnd);
+                return LRESULT(0);
+            }
+            with_app(|state| {
                 match timer_id {
                     TIMER_DEBOUNCE => {
                         unsafe {
@@ -279,33 +338,25 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         WM_SETTINGCHANGE => {
-            APP.with(|cell| {
-                if let Some(state) = cell.borrow_mut().as_mut() {
-                    state.overlay.refresh_theme();
-                }
-            });
+            with_app(|state| state.overlay.refresh_theme());
             about::refresh_theme();
             LRESULT(0)
         }
         WM_APP_TRAY => {
             if lparam.0 as u32 == WM_RBUTTONUP {
-                let cmd = APP.with(|cell| {
-                    let guard = cell.borrow();
-                    guard
-                        .as_ref()
-                        .map(|s| s.tray.show_menu(s.lang))
-                        .unwrap_or(0)
-                });
+                // Copy the language out first: the menu's modal loop keeps dispatching messages
+                // to this window, so app state must not stay borrowed while it is open.
+                let Some(lang) = with_app(|s| s.lang) else {
+                    return LRESULT(0);
+                };
+                let cmd = show_menu(hwnd, lang);
                 match cmd {
                     CMD_LANG_ZH_HANS => set_language(Language::ZhHans),
                     CMD_LANG_ZH_HANT => set_language(Language::ZhHant),
                     CMD_LANG_EN => set_language(Language::En),
                     CMD_AUTOSTART => toggle_autostart(),
                     CMD_ABOUT => {
-                        let ctx = APP.with(|cell| {
-                            cell.borrow().as_ref().map(|s| (s.hinstance, s.lang))
-                        });
-                        if let Some((hinst, lang)) = ctx {
+                        if let Some((hinst, lang)) = with_app(|s| (s.hinstance, s.lang)) {
                             about::open_or_focus(hinst, lang);
                         }
                     }
@@ -320,5 +371,31 @@ unsafe extern "system" fn wnd_proc(
             LRESULT(0)
         }
         _ => unsafe { DefWindowProcW(hwnd, msg, wparam, lparam) },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retry_stops_at_first_success() {
+        let mut calls = 0;
+        let result = retry(4, Duration::ZERO, || {
+            calls += 1;
+            if calls == 3 { Ok(calls) } else { Err("not yet") }
+        });
+        assert_eq!(result, Ok(3));
+    }
+
+    #[test]
+    fn retry_gives_up_after_the_last_attempt() {
+        let mut calls = 0;
+        let result: Result<(), _> = retry(4, Duration::ZERO, || {
+            calls += 1;
+            Err("still failing")
+        });
+        assert_eq!(result, Err("still failing"));
+        assert_eq!(calls, 4);
     }
 }

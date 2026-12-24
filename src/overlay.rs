@@ -106,62 +106,14 @@ pub struct OverlayApp {
 }
 
 impl OverlayApp {
-    pub fn new(
-        hinstance: HINSTANCE,
-        wnd_proc: Option<
-            unsafe extern "system" fn(
-                HWND,
-                u32,
-                windows::Win32::Foundation::WPARAM,
-                windows::Win32::Foundation::LPARAM,
-            ) -> windows::Win32::Foundation::LRESULT,
-        >,
-    ) -> Result<Box<Self>, &'static str> {
-        let _ = wnd_proc;
+    pub fn new(hinstance: HINSTANCE) -> Result<Box<Self>, &'static str> {
         unsafe {
-            let ex_style = WS_EX_LAYERED
-                | WS_EX_TRANSPARENT
-                | WS_EX_TOPMOST
-                | WS_EX_NOACTIVATE
-                | WS_EX_TOOLWINDOW;
-
-            let hwnd = CreateWindowExW(
-                ex_style,
-                OVERLAY_CLASS_NAME,
-                w!("IME Capsule"),
-                WS_POPUP,
-                0,
-                0,
-                CANVAS_W_DIP as i32,
-                CANVAS_H_DIP as i32,
-                None,
-                None,
-                Some(hinstance),
-                None,
-            )
-            .map_err(|_| "CreateWindowExW failed")?;
-
             let d2d_factory: ID2D1Factory =
                 D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)
                     .map_err(|_| "D2D1CreateFactory failed")?;
 
-            let props = D2D1_RENDER_TARGET_PROPERTIES {
-                r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-                pixelFormat: D2D1_PIXEL_FORMAT {
-                    format: DXGI_FORMAT_B8G8R8A8_UNORM,
-                    alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-                },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                usage: D2D1_RENDER_TARGET_USAGE_NONE,
-                minLevel: Default::default(),
-            };
-            let d2d_target = d2d_factory
-                .CreateDCRenderTarget(&props)
-                .map_err(|_| "CreateDCRenderTarget failed")?;
-
-            // Grayscale AA eliminates ClearType color fringes on transparent layered windows.
-            d2d_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            let d2d_target =
+                create_dc_target(&d2d_factory).map_err(|_| "CreateDCRenderTarget failed")?;
 
             let dwrite_factory: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)
                 .map_err(|_| "DWriteCreateFactory failed")?;
@@ -223,13 +175,19 @@ impl OverlayApp {
             }
 
             let initial_dpi = 96u32;
-            let (dib, dib_bits, px_w, px_h) = create_dib(mem_dc, initial_dpi)?;
+            let (dib, dib_bits, px_w, px_h) = match create_dib(mem_dc, initial_dpi) {
+                Ok(d) => d,
+                Err(e) => {
+                    let _ = DeleteDC(mem_dc);
+                    return Err(e);
+                }
+            };
             let _ = SelectObject(mem_dc, dib.into());
 
             let palette = Palette::for_system();
 
             let mut app = Box::new(Self {
-                hwnd,
+                hwnd: HWND::default(),
                 d2d_factory,
                 d2d_target,
                 text_zh,
@@ -255,6 +213,28 @@ impl OverlayApp {
                 last_reported_state: None,
             });
             app.bake_sprites();
+
+            // Created last so a failed attempt leaves no window behind when startup retries.
+            let ex_style = WS_EX_LAYERED
+                | WS_EX_TRANSPARENT
+                | WS_EX_TOPMOST
+                | WS_EX_NOACTIVATE
+                | WS_EX_TOOLWINDOW;
+            app.hwnd = CreateWindowExW(
+                ex_style,
+                OVERLAY_CLASS_NAME,
+                w!("IME Capsule"),
+                WS_POPUP,
+                0,
+                0,
+                CANVAS_W_DIP as i32,
+                CANVAS_H_DIP as i32,
+                None,
+                None,
+                Some(hinstance),
+                None,
+            )
+            .map_err(|_| "CreateWindowExW failed")?;
             Ok(app)
         }
     }
@@ -262,6 +242,14 @@ impl OverlayApp {
     pub fn refresh_theme(&mut self) {
         self.palette = Palette::for_system();
         self.bake_sprites();
+    }
+
+    /// Rebuilds the render target and its sprites after the graphics device is lost.
+    fn recreate_target(&mut self) {
+        if let Ok(target) = create_dc_target(&self.d2d_factory) {
+            self.d2d_target = target;
+            self.bake_sprites();
+        }
     }
 
     fn ensure_dpi_for_anchor(&mut self, anchor: CaretAnchor) {
@@ -300,7 +288,9 @@ impl OverlayApp {
 
     /// Statically bakes the 3 state sprites (拼 / EN / padlock+A) at the current DPI:
     /// continuous Gaussian SDF shadow + G2 squircle body + directional rim lighting + glyph.
+    /// A sprite that fails to bake stays `None`, which makes the next draw recreate the target.
     fn bake_sprites(&mut self) {
+        self.baked_sprites = [None, None, None, None];
         if self.dib_bits.is_null() {
             return;
         }
@@ -503,27 +493,22 @@ impl OverlayApp {
         phase
     }
 
+    fn render_and_present(&mut self, frame: AnimFrame) {
+        if !self.draw_frame(frame) {
+            self.recreate_target();
+            if !self.draw_frame(frame) {
+                return;
+            }
+        }
+        self.present();
+    }
+
     /// Runtime animation path: single cached `DrawBitmap` blit with scale & alpha only.
-    fn render_and_present(&self, frame: AnimFrame) {
+    /// Returns false if the target or sprites are unusable, e.g. after device loss.
+    fn draw_frame(&self, frame: AnimFrame) -> bool {
         let Some(ref sprite) = self.baked_sprites[state_index(self.state)] else {
-            return;
+            return false;
         };
-
-        let pill_pad_x_dip = (CANVAS_W_DIP - PILL_W_DIP) * 0.5;
-        let pill_pad_y_dip = (CANVAS_H_DIP - PILL_H_DIP) * 0.5;
-
-        let scale_dpi = self.current_dpi as f32 / 96.0;
-        let pad_x_px = (pill_pad_x_dip * scale_dpi).round() as i32;
-        let pad_y_px = (pill_pad_y_dip * scale_dpi).round() as i32;
-
-        let (win_x, win_y) = clamp_to_monitor(
-            self.anchor,
-            self.canvas_px_w,
-            self.canvas_px_h,
-            pad_x_px,
-            pad_y_px,
-            self.current_dpi,
-        );
 
         let bind_rect = RECT {
             left: 0,
@@ -540,7 +525,7 @@ impl OverlayApp {
 
         unsafe {
             if self.d2d_target.BindDC(self.mem_dc, &bind_rect).is_err() {
-                return;
+                return false;
             }
             self.d2d_target
                 .SetDpi(self.current_dpi as f32, self.current_dpi as f32);
@@ -572,8 +557,28 @@ impl OverlayApp {
                 None,
             );
             self.d2d_target.SetTransform(&Matrix3x2::identity());
-            let _ = self.d2d_target.EndDraw(None, None);
+            self.d2d_target.EndDraw(None, None).is_ok()
+        }
+    }
 
+    fn present(&self) {
+        let pill_pad_x_dip = (CANVAS_W_DIP - PILL_W_DIP) * 0.5;
+        let pill_pad_y_dip = (CANVAS_H_DIP - PILL_H_DIP) * 0.5;
+
+        let scale_dpi = self.current_dpi as f32 / 96.0;
+        let pad_x_px = (pill_pad_x_dip * scale_dpi).round() as i32;
+        let pad_y_px = (pill_pad_y_dip * scale_dpi).round() as i32;
+
+        let (win_x, win_y) = clamp_to_monitor(
+            self.anchor,
+            self.canvas_px_w,
+            self.canvas_px_h,
+            pad_x_px,
+            pad_y_px,
+            self.current_dpi,
+        );
+
+        unsafe {
             let dst = POINT { x: win_x, y: win_y };
             let src = POINT { x: 0, y: 0 };
             let size = SIZE {
@@ -966,6 +971,27 @@ pub fn bake_rim_lit_pill_bgra(
         }
     }
     out
+}
+
+/// Creates the premultiplied-alpha DC render target shared by the overlay and About window.
+pub fn create_dc_target(factory: &ID2D1Factory) -> windows::core::Result<ID2D1DCRenderTarget> {
+    let props = D2D1_RENDER_TARGET_PROPERTIES {
+        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
+        pixelFormat: D2D1_PIXEL_FORMAT {
+            format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
+        },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        usage: D2D1_RENDER_TARGET_USAGE_NONE,
+        minLevel: Default::default(),
+    };
+    unsafe {
+        let target = factory.CreateDCRenderTarget(&props)?;
+        // Grayscale AA eliminates ClearType color fringes on transparent layered windows.
+        target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+        Ok(target)
+    }
 }
 
 unsafe fn create_dib(

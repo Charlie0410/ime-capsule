@@ -6,9 +6,7 @@ use windows::Win32::Graphics::Direct2D::Common::{
 };
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_DRAW_TEXT_OPTIONS_NONE,
-    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_RENDER_TARGET_PROPERTIES,
-    D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1DCRenderTarget, ID2D1Factory,
+    D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1CreateFactory, ID2D1Factory,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
@@ -32,13 +30,13 @@ use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
     HICON, IMAGE_ICON, IsWindow, LR_DEFAULTCOLOR, LoadImageW, RegisterClassExW, SM_CXICON,
     SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE, WM_DESTROY,
-    WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE, WM_DESTROY,
+    WM_DPICHANGED, WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::i18n::Language;
-use crate::overlay::{CANVAS_H_DIP, CANVAS_W_DIP, PILL_H_DIP, PILL_W_DIP, bake_rim_lit_pill_bgra};
+use crate::overlay::{CANVAS_H_DIP, CANVAS_W_DIP, PILL_H_DIP, PILL_W_DIP, bake_rim_lit_pill_bgra, create_dc_target};
 use crate::theme::{Palette, system_uses_light_theme};
 
 const ABOUT_CLASS_NAME: PCWSTR = w!("ImeCapsuleAboutWindow");
@@ -49,7 +47,7 @@ const BADGE_SCALE: f32 = 1.45;
 struct AboutState {
     hwnd: HWND,
     lang: Language,
-    d2d_target: ID2D1DCRenderTarget,
+    d2d_factory: ID2D1Factory,
     font_title: IDWriteTextFormat,
     font_body: IDWriteTextFormat,
     font_badge: IDWriteTextFormat,
@@ -225,25 +223,6 @@ pub fn open_or_focus(hinstance: HINSTANCE, lang: Language) {
         return;
     };
 
-    let props = D2D1_RENDER_TARGET_PROPERTIES {
-        r#type: D2D1_RENDER_TARGET_TYPE_DEFAULT,
-        pixelFormat: D2D1_PIXEL_FORMAT {
-            format: DXGI_FORMAT_B8G8R8A8_UNORM,
-            alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED,
-        },
-        dpiX: dpi as f32,
-        dpiY: dpi as f32,
-        usage: D2D1_RENDER_TARGET_USAGE_NONE,
-        minLevel: Default::default(),
-    };
-    let Ok(d2d_target) = (unsafe { d2d_factory.CreateDCRenderTarget(&props) }) else {
-        unsafe {
-            let _ = DestroyWindow(hwnd);
-        }
-        return;
-    };
-    unsafe { d2d_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE) };
-
     let Ok(dwrite): Result<IDWriteFactory, _> =
         (unsafe { DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED) })
     else {
@@ -303,7 +282,7 @@ pub fn open_or_focus(hinstance: HINSTANCE, lang: Language) {
         *cell.borrow_mut() = Some(AboutState {
             hwnd,
             lang,
-            d2d_target,
+            d2d_factory,
             font_title,
             font_body,
             font_badge,
@@ -408,13 +387,18 @@ fn paint_about(hwnd: HWND) {
             }
         };
 
+        // Painting is rare, so a fresh target per paint also covers graphics device loss.
+        let Ok(target) = create_dc_target(&state.d2d_factory) else {
+            return;
+        };
+
         unsafe {
-            if state.d2d_target.BindDC(hdc, &rc).is_err() {
+            if target.BindDC(hdc, &rc).is_err() {
                 return;
             }
-            state.d2d_target.SetDpi(dpi as f32, dpi as f32);
-            state.d2d_target.BeginDraw();
-            state.d2d_target.Clear(Some(&bg));
+            target.SetDpi(dpi as f32, dpi as f32);
+            target.BeginDraw();
+            target.Clear(Some(&bg));
 
             // Baked rim-lit capsule badge centered at top.
             let badge_w_dip = CANVAS_W_DIP * BADGE_SCALE;
@@ -447,7 +431,7 @@ fn paint_about(hwnd: HWND) {
                 right: badge_left + badge_w_dip,
                 bottom: badge_top + badge_h_dip,
             };
-            if let Ok(bmp) = state.d2d_target.CreateBitmap(
+            if let Ok(bmp) = target.CreateBitmap(
                 D2D_SIZE_U {
                     width: badge_px_w as u32,
                     height: badge_px_h as u32,
@@ -456,7 +440,7 @@ fn paint_about(hwnd: HWND) {
                 (badge_px_w * 4) as u32,
                 &bmp_props,
             ) {
-                state.d2d_target.DrawBitmap(
+                target.DrawBitmap(
                     &bmp,
                     Some(&badge_rect),
                     1.0,
@@ -465,7 +449,7 @@ fn paint_about(hwnd: HWND) {
                 );
             }
 
-            if let Ok(white_brush) = state.d2d_target.CreateSolidColorBrush(&palette.text, None) {
+            if let Ok(white_brush) = target.CreateSolidColorBrush(&palette.text, None) {
                 let badge_ch = if state.lang == Language::ZhHant {
                     "漢"
                 } else {
@@ -478,7 +462,7 @@ fn paint_about(hwnd: HWND) {
                     right: badge_rect.right,
                     bottom: badge_rect.bottom + 0.8,
                 };
-                state.d2d_target.DrawText(
+                target.DrawText(
                     &txt,
                     &state.font_badge,
                     &glyph_rect,
@@ -489,7 +473,7 @@ fn paint_about(hwnd: HWND) {
             }
 
             let s = state.lang.strings();
-            if let Ok(primary_brush) = state.d2d_target.CreateSolidColorBrush(&fg_primary, None) {
+            if let Ok(primary_brush) = target.CreateSolidColorBrush(&fg_primary, None) {
                 let name: Vec<u16> = "IME Capsule".encode_utf16().collect();
                 let name_rect = D2D_RECT_F {
                     left: 16.0,
@@ -497,7 +481,7 @@ fn paint_about(hwnd: HWND) {
                     right: w_dip - 16.0,
                     bottom: 130.0,
                 };
-                state.d2d_target.DrawText(
+                target.DrawText(
                     &name,
                     &state.font_title,
                     &name_rect,
@@ -507,7 +491,7 @@ fn paint_about(hwnd: HWND) {
                 );
             }
 
-            if let Ok(secondary_brush) = state.d2d_target.CreateSolidColorBrush(&fg_secondary, None)
+            if let Ok(secondary_brush) = target.CreateSolidColorBrush(&fg_secondary, None)
             {
                 let version_str = format!("{}{}", s.about_version_prefix, env!("IME_GIT_HASH"));
                 let version: Vec<u16> = version_str.encode_utf16().collect();
@@ -517,7 +501,7 @@ fn paint_about(hwnd: HWND) {
                     right: w_dip - 16.0,
                     bottom: 152.0,
                 };
-                state.d2d_target.DrawText(
+                target.DrawText(
                     &version,
                     &state.font_body,
                     &ver_rect,
@@ -533,7 +517,7 @@ fn paint_about(hwnd: HWND) {
                     right: w_dip - 20.0,
                     bottom: h_dip - 20.0,
                 };
-                state.d2d_target.DrawText(
+                target.DrawText(
                     &subtitle,
                     &state.font_body,
                     &sub_rect,
@@ -543,7 +527,7 @@ fn paint_about(hwnd: HWND) {
                 );
             }
 
-            let _ = state.d2d_target.EndDraw(None, None);
+            let _ = target.EndDraw(None, None);
         }
     });
 
@@ -576,6 +560,26 @@ unsafe extern "system" fn about_wnd_proc(
             apply_dwm_attributes(hwnd);
             unsafe {
                 let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+            LRESULT(0)
+        }
+        WM_DPICHANGED => {
+            // lparam points at the window rect Windows suggests for the new DPI.
+            let suggested = lparam.0 as *const RECT;
+            if !suggested.is_null() {
+                unsafe {
+                    let r = *suggested;
+                    let _ = SetWindowPos(
+                        hwnd,
+                        None,
+                        r.left,
+                        r.top,
+                        r.right - r.left,
+                        r.bottom - r.top,
+                        SWP_NOZORDER | SWP_NOACTIVATE,
+                    );
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
             }
             LRESULT(0)
         }

@@ -51,6 +51,16 @@ fn is_traditional_chinese_charset() -> bool {
     }
 }
 
+/// Picks the glyph variant for a Chinese keyboard layout. Taiwan, Hong Kong and Macau layouts
+/// are Traditional; others follow Microsoft Pinyin's output charset setting.
+fn chinese_state(lang_id: u16, pinyin_outputs_traditional: impl FnOnce() -> bool) -> ImeState {
+    match lang_id {
+        0x0404 | 0x0C04 | 0x1404 => ImeState::ChineseTraditional,
+        _ if pinyin_outputs_traditional() => ImeState::ChineseTraditional,
+        _ => ImeState::ChineseSimplified,
+    }
+}
+
 /// Returns the foreground window and its focused child HWND (falling back to foreground).
 pub fn foreground_focus_target() -> Option<(HWND, u32, HWND)> {
     unsafe {
@@ -133,11 +143,7 @@ pub fn query_ime_state() -> Option<ImeState> {
 
     let conv_mode = send_ime_control(ime_hwnd, IMC_GETCONVERSIONMODE)?;
     if (conv_mode & IME_CMODE_NATIVE) != 0 {
-        if is_traditional_chinese_charset() {
-            Some(ImeState::ChineseTraditional)
-        } else {
-            Some(ImeState::ChineseSimplified)
-        }
+        Some(chinese_state(hkl.0 as usize as u16, is_traditional_chinese_charset))
     } else {
         Some(ImeState::English)
     }
@@ -197,5 +203,25 @@ pub fn is_fullscreen_active(own_hwnd: HWND) -> bool {
             && win_rect.top <= m.top
             && win_rect.right >= m.right
             && win_rect.bottom >= m.bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traditional_layouts_ignore_pinyin_charset() {
+        for lang_id in [0x0404, 0x0C04, 0x1404] {
+            assert_eq!(chinese_state(lang_id, || false), ImeState::ChineseTraditional);
+        }
+    }
+
+    #[test]
+    fn simplified_layouts_follow_pinyin_charset() {
+        for lang_id in [0x0804, 0x1004] {
+            assert_eq!(chinese_state(lang_id, || false), ImeState::ChineseSimplified);
+            assert_eq!(chinese_state(lang_id, || true), ImeState::ChineseTraditional);
+        }
     }
 }
