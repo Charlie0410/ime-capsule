@@ -1,0 +1,52 @@
+name: Release
+
+# Push a tag such as v0.1.0 (matching the version in Cargo.toml) to publish a release.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
+      - name: Check that the tag matches Cargo.toml
+        run: |
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ($env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"
+          }
+      - name: Test
+        run: cargo test --locked
+      - name: Build
+        run: cargo build --release --locked
+      - name: Prepare assets
+        run: |
+          New-Item -ItemType Directory dist | Out-Null
+          Copy-Item target/release/ime-capsule.exe dist/
+          $hash = (Get-FileHash dist/ime-capsule.exe -Algorithm SHA256).Hash.ToLower()
+          "$hash  ime-capsule.exe`n" | Set-Content dist/ime-capsule.exe.sha256 -NoNewline
+          @"
+          单文件，下载 ``ime-capsule.exe`` 直接运行。
+
+          程序没有代码签名，并使用全局键盘钩子识别切换输入法的按键，SmartScreen 或杀毒软件可能会提示。它不记录按键，也不联网。
+
+          SHA-256：``$hash``
+          "@ | Set-Content notes.md
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: >
+          gh release create $env:GITHUB_REF_NAME
+          dist/ime-capsule.exe dist/ime-capsule.exe.sha256
+          --verify-tag --title $env:GITHUB_REF_NAME --notes-file notes.md --generate-notes

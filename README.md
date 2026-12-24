@@ -37,3 +37,7 @@ cargo build --release
 ```
 
 「关于」窗口显示的版本为版本号加提交哈希，例如 `0.1.0 (f55f40)`。
+
+## 发布新版本
+
+更新 `Cargo.toml` 中的版本号并合并到 `main` 后，推送同名标签（例如 `v0.1.0`），GitHub Actions 会自动测试、构建并发布到 Releases。
