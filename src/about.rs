@@ -29,14 +29,17 @@ use windows::Win32::UI::Input::KeyboardAndMouse::VK_ESCAPE;
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, GetClientRect, GetCursorPos, GetSystemMetrics,
     HICON, IMAGE_ICON, IsWindow, LR_DEFAULTCOLOR, LoadImageW, RegisterClassExW, SM_CXICON,
-    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, SetForegroundWindow, SetWindowPos,
-    SetWindowTextW, ShowWindow, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WM_CLOSE, WM_DESTROY,
-    WM_DPICHANGED, WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW, WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
+    SM_CXSMICON, SM_CYICON, SM_CYSMICON, SW_RESTORE, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
+    SWP_NOSIZE, SWP_NOZORDER, SetForegroundWindow, SetWindowPos, SetWindowTextW, ShowWindow,
+    WM_CLOSE, WM_DESTROY, WM_DPICHANGED, WM_KEYDOWN, WM_PAINT, WM_SETTINGCHANGE, WNDCLASSEXW,
+    WS_CAPTION, WS_OVERLAPPED, WS_SYSMENU,
 };
 use windows::core::{PCWSTR, w};
 
 use crate::i18n::Language;
-use crate::overlay::{CANVAS_H_DIP, CANVAS_W_DIP, PILL_H_DIP, PILL_W_DIP, bake_rim_lit_pill_bgra, create_dc_target};
+use crate::overlay::{
+    CANVAS_H_DIP, CANVAS_W_DIP, PILL_H_DIP, PILL_W_DIP, bake_rim_lit_pill_bgra, create_dc_target,
+};
 use crate::theme::{Palette, system_uses_light_theme};
 
 const ABOUT_CLASS_NAME: PCWSTR = w!("ImeCapsuleAboutWindow");
@@ -291,7 +294,15 @@ pub fn open_or_focus(hinstance: HINSTANCE, lang: Language) {
 
     unsafe {
         let _ = ShowWindow(hwnd, SW_SHOW);
-        let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER);
+        let _ = SetWindowPos(
+            hwnd,
+            None,
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER,
+        );
         let _ = SetForegroundWindow(hwnd);
     }
 }
@@ -491,8 +502,7 @@ fn paint_about(hwnd: HWND) {
                 );
             }
 
-            if let Ok(secondary_brush) = target.CreateSolidColorBrush(&fg_secondary, None)
-            {
+            if let Ok(secondary_brush) = target.CreateSolidColorBrush(&fg_secondary, None) {
                 let version_str = format!("{}{}", s.about_version_prefix, env!("IME_GIT_HASH"));
                 let version: Vec<u16> = version_str.encode_utf16().collect();
                 let ver_rect = D2D_RECT_F {

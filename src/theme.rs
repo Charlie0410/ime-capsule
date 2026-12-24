@@ -1,7 +1,5 @@
 use windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F;
-use windows::Win32::System::Registry::{
-    HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW,
-};
+use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::core::w;
 
 #[derive(Debug, Clone, Copy)]
@@ -62,9 +60,5 @@ pub fn system_uses_light_theme() -> bool {
             Some(&mut size),
         )
     };
-    if status.is_ok() {
-        value != 0
-    } else {
-        true
-    }
+    if status.is_ok() { value != 0 } else { true }
 }

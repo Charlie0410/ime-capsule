@@ -8,15 +8,14 @@ use windows::Win32::Graphics::Direct2D::Common::{
 use windows::Win32::Graphics::Direct2D::{
     D2D1_BITMAP_INTERPOLATION_MODE_LINEAR, D2D1_BITMAP_PROPERTIES, D2D1_CAP_STYLE_ROUND,
     D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_FACTORY_TYPE_SINGLE_THREADED, D2D1_LINE_JOIN_ROUND,
-    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT,
-    D2D1_RENDER_TARGET_USAGE_NONE, D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES,
-    D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE, D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget,
-    ID2D1Factory, ID2D1StrokeStyle,
+    D2D1_RENDER_TARGET_PROPERTIES, D2D1_RENDER_TARGET_TYPE_DEFAULT, D2D1_RENDER_TARGET_USAGE_NONE,
+    D2D1_ROUNDED_RECT, D2D1_STROKE_STYLE_PROPERTIES, D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE,
+    D2D1CreateFactory, ID2D1Bitmap, ID2D1DCRenderTarget, ID2D1Factory, ID2D1StrokeStyle,
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER,
-    DWRITE_TEXT_ALIGNMENT_CENTER, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER,
+    DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
 use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
 use windows::Win32::Graphics::Gdi::{
@@ -344,7 +343,8 @@ impl OverlayApp {
                 return;
             }
             self.d2d_target.SetDpi(dpi_f, dpi_f);
-            self.d2d_target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
+            self.d2d_target
+                .SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
 
             let Ok(base_bmp) = self.d2d_target.CreateBitmap(
                 D2D_SIZE_U {
@@ -381,7 +381,9 @@ impl OverlayApp {
                     None,
                 );
 
-                if let Ok(fg_brush) = self.d2d_target.CreateSolidColorBrush(&self.palette.text, None)
+                if let Ok(fg_brush) = self
+                    .d2d_target
+                    .CreateSolidColorBrush(&self.palette.text, None)
                 {
                     match st {
                         ImeState::ChineseSimplified | ImeState::ChineseTraditional => {
@@ -737,7 +739,13 @@ impl Drop for OverlayApp {
 }
 
 #[inline]
-fn cubic_bezier(p0: (f32, f32), p1: (f32, f32), p2: (f32, f32), p3: (f32, f32), t: f32) -> (f32, f32) {
+fn cubic_bezier(
+    p0: (f32, f32),
+    p1: (f32, f32),
+    p2: (f32, f32),
+    p3: (f32, f32),
+    t: f32,
+) -> (f32, f32) {
     let it = 1.0 - t;
     let it2 = it * it;
     let t2 = t * t;
@@ -798,7 +806,13 @@ fn build_continuous_quadrant_polyline(half_w: f32, half_h: f32) -> Vec<(f32, f32
 
 /// Evaluates signed distance (negative inside) and outward unit normal for the
 /// G2 continuous-curvature pill centered at (0, 0) using 4-way quadrant symmetry.
-fn eval_continuous_pill_sdf(x: f32, y: f32, half_w: f32, half_h: f32, quad: &[(f32, f32)]) -> (f32, f32, f32) {
+fn eval_continuous_pill_sdf(
+    x: f32,
+    y: f32,
+    half_w: f32,
+    half_h: f32,
+    quad: &[(f32, f32)],
+) -> (f32, f32, f32) {
     let sx = if x < 0.0 { -1.0 } else { 1.0 };
     // `qy = -y.abs()` keeps the sign of `y < 0`, so mirror only when `y >= 0`.
     let sy = if y < 0.0 { 1.0 } else { -1.0 };
@@ -924,7 +938,7 @@ pub fn bake_rim_lit_pill_bgra(
 
             // 2. Pill body SDF + AA coverage + directional rim lighting.
             let (sdf, nx, ny) = eval_continuous_pill_sdf(x_dip, y_dip, half_w, half_h, &quad);
-            let cov = ((0.5 - sdf / aa_width)).clamp(0.0, 1.0);
+            let cov = (0.5 - sdf / aa_width).clamp(0.0, 1.0);
 
             let (mut fg_r, mut fg_g, mut fg_b) = (base_r, base_g, base_b);
             if cov > 0.0 && sdf <= aa_width {
@@ -994,10 +1008,7 @@ pub fn create_dc_target(factory: &ID2D1Factory) -> windows::core::Result<ID2D1DC
     }
 }
 
-unsafe fn create_dib(
-    mem_dc: HDC,
-    dpi: u32,
-) -> Result<(HBITMAP, *mut u8, i32, i32), &'static str> {
+unsafe fn create_dib(mem_dc: HDC, dpi: u32) -> Result<(HBITMAP, *mut u8, i32, i32), &'static str> {
     let scale = dpi as f32 / 96.0;
     let width = (CANVAS_W_DIP * scale).ceil() as i32;
     let height = (CANVAS_H_DIP * scale).ceil() as i32;
@@ -1041,10 +1052,10 @@ mod tests {
         );
         // Sample center column just inside top rim and bottom rim.
         let cx = px_w / 2;
-        let top_y = ((CANVAS_H_DIP * 0.5 - PILL_H_DIP * 0.5 + 0.35) / CANVAS_H_DIP * px_h as f32)
-            as usize;
-        let bot_y = ((CANVAS_H_DIP * 0.5 + PILL_H_DIP * 0.5 - 0.35) / CANVAS_H_DIP * px_h as f32)
-            as usize;
+        let top_y =
+            ((CANVAS_H_DIP * 0.5 - PILL_H_DIP * 0.5 + 0.35) / CANVAS_H_DIP * px_h as f32) as usize;
+        let bot_y =
+            ((CANVAS_H_DIP * 0.5 + PILL_H_DIP * 0.5 - 0.35) / CANVAS_H_DIP * px_h as f32) as usize;
 
         let lum = |x: usize, y: usize| -> f32 {
             let i = (y * px_w + x) * 4;

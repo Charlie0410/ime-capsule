@@ -256,11 +256,7 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
             // Straight alpha composite of capsule over black shadow.
             let out_a = cov + sh_a * (1.0 - cov);
             let (out_r, out_g, out_b) = if out_a > 1e-5 {
-                (
-                    (fr * cov) / out_a,
-                    (fg * cov) / out_a,
-                    (fb * cov) / out_a,
-                )
+                ((fr * cov) / out_a, (fg * cov) / out_a, (fb * cov) / out_a)
             } else {
                 (0.0, 0.0, 0.0)
             };
@@ -280,7 +276,8 @@ fn render_icon_dib(size: u32) -> Vec<u8> {
 fn build_ico(sizes: &[u32]) -> Vec<u8> {
     let frames: Vec<(u32, Vec<u8>)> = sizes.iter().map(|&sz| (sz, render_icon_dib(sz))).collect();
     let header_len = 6 + 16 * frames.len();
-    let mut ico = Vec::with_capacity(header_len + frames.iter().map(|(_, b)| b.len()).sum::<usize>());
+    let mut ico =
+        Vec::with_capacity(header_len + frames.iter().map(|(_, b)| b.len()).sum::<usize>());
 
     // ICONDIR
     ico.extend_from_slice(&0u16.to_le_bytes()); // reserved
@@ -336,5 +333,6 @@ fn main() {
 
     let mut res = winresource::WindowsResource::new();
     res.set_icon_with_id(ico_path.to_str().expect("invalid ico path"), "1");
-    res.compile().expect("failed to embed Windows icon resource");
+    res.compile()
+        .expect("failed to embed Windows icon resource");
 }

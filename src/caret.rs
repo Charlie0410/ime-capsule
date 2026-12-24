@@ -264,12 +264,7 @@ unsafe fn try_msaa(hwnd: HWND) -> Option<CaretAnchor> {
     }
     let mut acc_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
     let hr = unsafe {
-        AccessibleObjectFromWindow(
-            hwnd,
-            OBJID_CARET.0 as u32,
-            &IAccessible::IID,
-            &mut acc_ptr,
-        )
+        AccessibleObjectFromWindow(hwnd, OBJID_CARET.0 as u32, &IAccessible::IID, &mut acc_ptr)
     };
     if hr.is_err() || acc_ptr.is_null() {
         return None;

@@ -15,7 +15,9 @@ use std::process::ExitCode;
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::Foundation::{
+    ERROR_ALREADY_EXISTS, GetLastError, HINSTANCE, HWND, LPARAM, LRESULT, WPARAM,
+};
 use windows::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::CreateMutexW;
@@ -24,8 +26,8 @@ use windows::Win32::UI::HiDpi::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DefWindowProcW, DispatchMessageW, GetMessageW, KillTimer, MSG, PostQuitMessage,
-    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DESTROY, WM_RBUTTONUP, WM_SETTINGCHANGE,
-    WM_TIMER, WNDCLASSEXW,
+    RegisterClassExW, RegisterWindowMessageW, SetTimer, TranslateMessage, WM_DESTROY, WM_RBUTTONUP,
+    WM_SETTINGCHANGE, WM_TIMER, WNDCLASSEXW,
 };
 use windows::core::{PCWSTR, w};
 
@@ -97,7 +99,9 @@ fn main() -> ExitCode {
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(reason) => {
-            let line: Vec<u16> = format!("ime-capsule: {reason}\n\0").encode_utf16().collect();
+            let line: Vec<u16> = format!("ime-capsule: {reason}\n\0")
+                .encode_utf16()
+                .collect();
             unsafe { OutputDebugStringW(PCWSTR(line.as_ptr())) };
             ExitCode::FAILURE
         }
@@ -314,26 +318,24 @@ unsafe extern "system" fn wnd_proc(
                 ensure_tray_icon(hwnd);
                 return LRESULT(0);
             }
-            with_app(|state| {
-                match timer_id {
-                    TIMER_DEBOUNCE => {
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), TIMER_DEBOUNCE);
-                        }
-                        handle_ime_check(state);
+            with_app(|state| match timer_id {
+                TIMER_DEBOUNCE => {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_DEBOUNCE);
                     }
-                    TIMER_ANIM => handle_anim_tick(state),
-                    TIMER_HOLD => {
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), TIMER_HOLD);
-                        }
-                        state.overlay.animator.begin_exit(Instant::now());
-                        unsafe {
-                            let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
-                        }
-                    }
-                    _ => {}
+                    handle_ime_check(state);
                 }
+                TIMER_ANIM => handle_anim_tick(state),
+                TIMER_HOLD => {
+                    unsafe {
+                        let _ = KillTimer(Some(hwnd), TIMER_HOLD);
+                    }
+                    state.overlay.animator.begin_exit(Instant::now());
+                    unsafe {
+                        let _ = SetTimer(Some(hwnd), TIMER_ANIM, ANIM_INTERVAL_MS, None);
+                    }
+                }
+                _ => {}
             });
             LRESULT(0)
         }
@@ -383,7 +385,11 @@ mod tests {
         let mut calls = 0;
         let result = retry(4, Duration::ZERO, || {
             calls += 1;
-            if calls == 3 { Ok(calls) } else { Err("not yet") }
+            if calls == 3 {
+                Ok(calls)
+            } else {
+                Err("not yet")
+            }
         });
         assert_eq!(result, Ok(3));
     }

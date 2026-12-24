@@ -14,9 +14,8 @@ use windows::Win32::UI::Shell::{
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TrackPopupMenu, WM_APP,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -98,88 +97,86 @@ pub fn add_tray_icon(hwnd: HWND, icon: HICON) -> bool {
 /// Shows the tray menu and returns the chosen command (0 if dismissed).
 /// Runs a modal message loop, so no app state may be borrowed while it is open.
 pub fn show_menu(hwnd: HWND, lang: Language) -> u32 {
-        let s = lang.strings();
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return 0;
-            };
-            let Ok(lang_menu) = CreatePopupMenu() else {
-                let _ = DestroyMenu(menu);
-                return 0;
-            };
-
-            let flag = |active: bool| {
-                MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED }
-            };
-
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::ZhHans),
-                CMD_LANG_ZH_HANS as usize,
-                w!("简体中文"),
-            );
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::ZhHant),
-                CMD_LANG_ZH_HANT as usize,
-                w!("繁體中文"),
-            );
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::En),
-                CMD_LANG_EN as usize,
-                w!("English"),
-            );
-
-            let lang_label = to_wide_nul(s.menu_language);
-            let _ = AppendMenuW(
-                menu,
-                MF_POPUP,
-                lang_menu.0 as usize,
-                PCWSTR(lang_label.as_ptr()),
-            );
-
-            let autostart_label = to_wide_nul(s.menu_autostart);
-            let _ = AppendMenuW(
-                menu,
-                flag(is_autostart_enabled()),
-                CMD_AUTOSTART as usize,
-                PCWSTR(autostart_label.as_ptr()),
-            );
-
-            let about_label = to_wide_nul(s.menu_about);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_ABOUT as usize,
-                PCWSTR(about_label.as_ptr()),
-            );
-
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-
-            let exit_label = to_wide_nul(s.menu_exit);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_EXIT as usize,
-                PCWSTR(exit_label.as_ptr()),
-            );
-
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-                pt.x,
-                pt.y,
-                None,
-                hwnd,
-                None,
-            );
+    let s = lang.strings();
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
+        let Ok(lang_menu) = CreatePopupMenu() else {
             let _ = DestroyMenu(menu);
-            cmd.0 as u32
-        }
+            return 0;
+        };
+
+        let flag = |active: bool| MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED };
+
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::ZhHans),
+            CMD_LANG_ZH_HANS as usize,
+            w!("简体中文"),
+        );
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::ZhHant),
+            CMD_LANG_ZH_HANT as usize,
+            w!("繁體中文"),
+        );
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::En),
+            CMD_LANG_EN as usize,
+            w!("English"),
+        );
+
+        let lang_label = to_wide_nul(s.menu_language);
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            lang_menu.0 as usize,
+            PCWSTR(lang_label.as_ptr()),
+        );
+
+        let autostart_label = to_wide_nul(s.menu_autostart);
+        let _ = AppendMenuW(
+            menu,
+            flag(is_autostart_enabled()),
+            CMD_AUTOSTART as usize,
+            PCWSTR(autostart_label.as_ptr()),
+        );
+
+        let about_label = to_wide_nul(s.menu_about);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_ABOUT as usize,
+            PCWSTR(about_label.as_ptr()),
+        );
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        let exit_label = to_wide_nul(s.menu_exit);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_EXIT as usize,
+            PCWSTR(exit_label.as_ptr()),
+        );
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        cmd.0 as u32
+    }
 }
 
 impl Drop for TrayManager {
@@ -232,7 +229,11 @@ pub fn toggle_autostart() {
     let currently = is_autostart_enabled();
     unsafe {
         let mut hkey = HKEY::default();
-        let access = if currently { KEY_WRITE } else { KEY_WRITE | KEY_READ };
+        let access = if currently {
+            KEY_WRITE
+        } else {
+            KEY_WRITE | KEY_READ
+        };
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, None, access, &mut hkey).is_err() {
             return;
         }
@@ -267,7 +268,8 @@ unsafe fn create_capsule_tray_icon() -> HICON {
     };
 
     let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-    let Ok(color_bmp) = (unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
+    let Ok(color_bmp) =
+        (unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
     else {
         return HICON::default();
     };
@@ -310,8 +312,15 @@ unsafe fn create_capsule_tray_icon() -> HICON {
     }
 
     let mask_data = [0u8; 128];
-    let mask_bmp: HBITMAP =
-        unsafe { CreateBitmap(w, h, 1, 1, Some(mask_data.as_ptr() as *const core::ffi::c_void)) };
+    let mask_bmp: HBITMAP = unsafe {
+        CreateBitmap(
+            w,
+            h,
+            1,
+            1,
+            Some(mask_data.as_ptr() as *const core::ffi::c_void),
+        )
+    };
     let info = ICONINFO {
         fIcon: true.into(),
         xHotspot: 0,
