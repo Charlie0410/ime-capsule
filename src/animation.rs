@@ -160,8 +160,8 @@ impl CapsuleAnimator {
                 let substeps = 4;
                 let h = dt / substeps as f32;
                 for _ in 0..substeps {
-                    let asc =
-                        -SPRING_STIFFNESS * (self.scale_pos - 1.0) - SPRING_DAMPING * self.scale_vel;
+                    let asc = -SPRING_STIFFNESS * (self.scale_pos - 1.0)
+                        - SPRING_DAMPING * self.scale_vel;
                     self.scale_vel += asc * h;
                     self.scale_pos += self.scale_vel * h;
                 }

@@ -1,6 +1,6 @@
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, Sender, SyncSender};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use windows::Win32::Foundation::{HWND, POINT, RECT};
 use windows::Win32::Graphics::Gdi::{
     ClientToScreen, GetMonitorInfoW, MONITOR_DEFAULTTONEAREST, MONITORINFO, MonitorFromPoint,
@@ -30,7 +30,13 @@ use crate::ime::foreground_focus_target;
 const WORKER_TIMEOUT: Duration = Duration::from_millis(100);
 
 struct LocateRequest {
+    seq: u64,
     focus_hwnd: isize,
+}
+
+struct LocateResponse {
+    seq: u64,
+    anchor: Option<CaretAnchor>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -43,20 +49,25 @@ pub struct CaretAnchor {
 
 pub struct CaretLocator {
     req_tx: SyncSender<LocateRequest>,
-    res_rx: Receiver<Option<CaretAnchor>>,
+    res_rx: Receiver<LocateResponse>,
+    seq: u64,
 }
 
 impl CaretLocator {
     pub fn new() -> Self {
         let (req_tx, req_rx) = mpsc::sync_channel::<LocateRequest>(1);
-        let (res_tx, res_rx) = mpsc::sync_channel::<Option<CaretAnchor>>(1);
+        let (res_tx, res_rx) = mpsc::channel::<LocateResponse>();
 
         thread::Builder::new()
             .name("ime-caret-worker".to_string())
             .spawn(move || worker_main(req_rx, res_tx))
             .ok();
 
-        Self { req_tx, res_rx }
+        Self {
+            req_tx,
+            res_rx,
+            seq: 0,
+        }
     }
 
     /// 4-tier non-blocking caret locator:
@@ -64,10 +75,7 @@ impl CaretLocator {
     /// L2: MSAA AccessibleObjectFromWindow(OBJID_CARET, CHILDID_SELF) (COM worker thread)
     /// L3: UIA TextPattern2::GetCaretRange + TextPattern::GetSelection (COM worker thread)
     /// L4: GetCursorPos fallback (main thread)
-    pub fn locate(&self) -> CaretAnchor {
-        // Drain any stale response left over from a previous timed-out call.
-        while self.res_rx.try_recv().is_ok() {}
-
+    pub fn locate(&mut self) -> CaretAnchor {
         let fg_info = foreground_focus_target();
 
         // L1: GetGUIThreadInfo
@@ -79,11 +87,13 @@ impl CaretLocator {
 
         // L2 + L3: COM worker thread with 100 ms budget
         if let Some((_fg, _tid, focus)) = fg_info {
+            self.seq += 1;
             let req = LocateRequest {
+                seq: self.seq,
                 focus_hwnd: focus.0 as isize,
             };
             if self.req_tx.try_send(req).is_ok() {
-                if let Ok(Some(anchor)) = self.res_rx.recv_timeout(WORKER_TIMEOUT) {
+                if let Some(anchor) = recv_matching(&self.res_rx, self.seq, WORKER_TIMEOUT) {
                     return anchor;
                 }
             }
@@ -91,6 +101,23 @@ impl CaretLocator {
 
         // L4: Cursor fallback
         cursor_fallback()
+    }
+}
+
+/// Waits for the answer to request `seq`, discarding late answers to earlier requests
+/// that timed out (they describe an old caret position).
+fn recv_matching(
+    rx: &Receiver<LocateResponse>,
+    seq: u64,
+    timeout: Duration,
+) -> Option<CaretAnchor> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        let res = rx.recv_timeout(remaining).ok()?;
+        if res.seq == seq {
+            return res.anchor;
+        }
     }
 }
 
@@ -124,6 +151,27 @@ pub fn clamp_to_monitor(
         }
     };
 
+    place_in_work_area(
+        anchor,
+        work,
+        canvas_w,
+        canvas_h,
+        pill_pad_x_px,
+        pill_pad_y_px,
+        dpi,
+    )
+}
+
+/// Placement logic of [`clamp_to_monitor`] for a known work area.
+fn place_in_work_area(
+    anchor: CaretAnchor,
+    work: RECT,
+    canvas_w: i32,
+    canvas_h: i32,
+    pill_pad_x_px: i32,
+    pill_pad_y_px: i32,
+    dpi: u32,
+) -> (i32, i32) {
     let dpi_scale = dpi as f32 / 96.0;
     let gap_x = ((if anchor.from_cursor { 14.0 } else { 8.0 }) * dpi_scale).round() as i32;
 
@@ -202,7 +250,7 @@ fn cursor_fallback() -> CaretAnchor {
     }
 }
 
-fn worker_main(req_rx: Receiver<LocateRequest>, res_tx: SyncSender<Option<CaretAnchor>>) {
+fn worker_main(req_rx: Receiver<LocateRequest>, res_tx: Sender<LocateResponse>) {
     unsafe {
         let hr = CoInitializeEx(None, COINIT_MULTITHREADED);
         let should_uninit = hr.is_ok();
@@ -218,7 +266,10 @@ fn worker_main(req_rx: Receiver<LocateRequest>, res_tx: SyncSender<Option<CaretA
                     result = try_uia(automation);
                 }
             }
-            let _ = res_tx.try_send(result);
+            let _ = res_tx.send(LocateResponse {
+                seq: req.seq,
+                anchor: result,
+            });
         }
 
         drop(uia);
@@ -234,12 +285,7 @@ unsafe fn try_msaa(hwnd: HWND) -> Option<CaretAnchor> {
     }
     let mut acc_ptr: *mut core::ffi::c_void = core::ptr::null_mut();
     let hr = unsafe {
-        AccessibleObjectFromWindow(
-            hwnd,
-            OBJID_CARET.0 as u32,
-            &IAccessible::IID,
-            &mut acc_ptr,
-        )
+        AccessibleObjectFromWindow(hwnd, OBJID_CARET.0 as u32, &IAccessible::IID, &mut acc_ptr)
     };
     if hr.is_err() || acc_ptr.is_null() {
         return None;
@@ -379,4 +425,97 @@ unsafe fn read_first_rect_from_safearray(sa_ptr: *const SAFEARRAY) -> Option<(i3
         return None;
     }
     Some((left, top, width, height))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(seq: u64, x: i32) -> LocateResponse {
+        LocateResponse {
+            seq,
+            anchor: Some(CaretAnchor {
+                x,
+                y: 0,
+                height: 16,
+                from_cursor: false,
+            }),
+        }
+    }
+
+    #[test]
+    fn late_answer_to_an_earlier_request_is_discarded() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(response(1, 111)).unwrap();
+        tx.send(response(2, 222)).unwrap();
+        let anchor = recv_matching(&rx, 2, Duration::from_millis(50)).unwrap();
+        assert_eq!(anchor.x, 222);
+    }
+
+    #[test]
+    fn only_stale_answers_means_timeout() {
+        let (tx, rx) = mpsc::channel();
+        tx.send(response(1, 111)).unwrap();
+        assert!(recv_matching(&rx, 2, Duration::from_millis(20)).is_none());
+    }
+
+    const WORK: RECT = RECT {
+        left: 0,
+        top: 0,
+        right: 1920,
+        bottom: 1040,
+    };
+    // Canvas and padding of the 28.6 x 22 dip pill at 96 DPI.
+    const CANVAS: (i32, i32) = (62, 48);
+    const PAD: (i32, i32) = (17, 13);
+
+    /// Returns the visible pill's (left, top, right, bottom) for an anchor.
+    fn pill_at(x: i32, y: i32, from_cursor: bool, work: RECT) -> (i32, i32, i32, i32) {
+        let anchor = CaretAnchor {
+            x,
+            y,
+            height: 18,
+            from_cursor,
+        };
+        let (wx, wy) = place_in_work_area(anchor, work, CANVAS.0, CANVAS.1, PAD.0, PAD.1, 96);
+        (
+            wx + PAD.0,
+            wy + PAD.1,
+            wx + CANVAS.0 - PAD.0,
+            wy + CANVAS.1 - PAD.1,
+        )
+    }
+
+    #[test]
+    fn pill_sits_right_of_the_anchor_and_centered_on_it() {
+        let (left, top, _, bottom) = pill_at(500, 500, false, WORK);
+        assert_eq!(left, 508);
+        assert_eq!((top + bottom) / 2, 509);
+        assert_eq!(pill_at(500, 500, true, WORK).0, 514);
+    }
+
+    #[test]
+    fn pill_flips_left_near_the_right_edge() {
+        let (_, _, right, _) = pill_at(1900, 500, false, WORK);
+        assert_eq!(right, 1892);
+    }
+
+    #[test]
+    fn pill_stays_inside_the_work_area() {
+        let second_monitor = RECT {
+            left: -1920,
+            top: -200,
+            right: 0,
+            bottom: 840,
+        };
+        for work in [WORK, second_monitor] {
+            for x in [work.left, work.right - 1] {
+                for y in [work.top, work.bottom - 1] {
+                    let (left, top, right, bottom) = pill_at(x, y, false, work);
+                    assert!(left >= work.left && right <= work.right, "x={x} y={y}");
+                    assert!(top >= work.top && bottom <= work.bottom, "x={x} y={y}");
+                }
+            }
+        }
+    }
 }

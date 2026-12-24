@@ -4,7 +4,6 @@ use windows::Win32::Graphics::Gdi::{
 };
 use windows::Win32::System::Registry::{HKEY_CURRENT_USER, RRF_RT_REG_DWORD, RegGetValueW};
 use windows::Win32::UI::Input::Ime::ImmGetDefaultIMEWnd;
-use windows::core::w;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetKeyState, GetKeyboardLayout, VK_CAPITAL};
 use windows::Win32::UI::Shell::{
     QUNS_PRESENTATION_MODE, QUNS_RUNNING_D3D_FULL_SCREEN, SHQueryUserNotificationState,
@@ -14,6 +13,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     GetGUIThreadInfo, GetShellWindow, GetWindowLongW, GetWindowRect, GetWindowThreadProcessId,
     SMTO_ABORTIFHUNG, SMTO_BLOCK, SendMessageTimeoutW, WM_IME_CONTROL, WS_CAPTION, WS_THICKFRAME,
 };
+use windows::core::w;
 
 const LANG_CHINESE: usize = 0x04;
 const IMC_GETCONVERSIONMODE: u32 = 0x0001;
@@ -44,10 +44,16 @@ fn is_traditional_chinese_charset() -> bool {
             Some(&mut size),
         )
     };
-    if status.is_ok() {
-        value != 0
-    } else {
-        false
+    if status.is_ok() { value != 0 } else { false }
+}
+
+/// Picks the glyph variant for a Chinese keyboard layout. Taiwan, Hong Kong and Macau layouts
+/// are Traditional; others follow Microsoft Pinyin's output charset setting.
+fn chinese_state(lang_id: u16, pinyin_outputs_traditional: impl FnOnce() -> bool) -> ImeState {
+    match lang_id {
+        0x0404 | 0x0C04 | 0x1404 => ImeState::ChineseTraditional,
+        _ if pinyin_outputs_traditional() => ImeState::ChineseTraditional,
+        _ => ImeState::ChineseSimplified,
     }
 }
 
@@ -88,11 +94,7 @@ fn send_ime_control(ime_hwnd: HWND, command: u32) -> Option<usize> {
             Some(&mut result),
         )
     };
-    if ok.0 == 0 {
-        None
-    } else {
-        Some(result)
-    }
+    if ok.0 == 0 { None } else { Some(result) }
 }
 
 /// Two-layer IME state detection:
@@ -132,14 +134,23 @@ pub fn query_ime_state() -> Option<ImeState> {
     }
 
     let conv_mode = send_ime_control(ime_hwnd, IMC_GETCONVERSIONMODE)?;
+    Some(state_for_conversion_mode(
+        conv_mode,
+        hkl.0 as usize as u16,
+        is_traditional_chinese_charset,
+    ))
+}
+
+/// State of an open Chinese IME: its own English mode, or Chinese in the layout's variant.
+fn state_for_conversion_mode(
+    conv_mode: usize,
+    lang_id: u16,
+    pinyin_outputs_traditional: impl FnOnce() -> bool,
+) -> ImeState {
     if (conv_mode & IME_CMODE_NATIVE) != 0 {
-        if is_traditional_chinese_charset() {
-            Some(ImeState::ChineseTraditional)
-        } else {
-            Some(ImeState::ChineseSimplified)
-        }
+        chinese_state(lang_id, pinyin_outputs_traditional)
     } else {
-        Some(ImeState::English)
+        ImeState::English
     }
 }
 
@@ -197,5 +208,49 @@ pub fn is_fullscreen_active(own_hwnd: HWND) -> bool {
             && win_rect.top <= m.top
             && win_rect.right >= m.right
             && win_rect.bottom >= m.bottom
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn traditional_layouts_ignore_pinyin_charset() {
+        for lang_id in [0x0404, 0x0C04, 0x1404] {
+            assert_eq!(
+                chinese_state(lang_id, || false),
+                ImeState::ChineseTraditional
+            );
+        }
+    }
+
+    #[test]
+    fn simplified_layouts_follow_pinyin_charset() {
+        for lang_id in [0x0804, 0x1004] {
+            assert_eq!(
+                chinese_state(lang_id, || false),
+                ImeState::ChineseSimplified
+            );
+            assert_eq!(
+                chinese_state(lang_id, || true),
+                ImeState::ChineseTraditional
+            );
+        }
+    }
+
+    #[test]
+    fn ime_english_mode_is_english_for_every_layout() {
+        for lang_id in [0x0804, 0x0404] {
+            // Full-width and symbol bits set, native bit clear.
+            assert_eq!(
+                state_for_conversion_mode(0x0408, lang_id, || true),
+                ImeState::English
+            );
+        }
+        assert_eq!(
+            state_for_conversion_mode(0x0401, 0x0804, || false),
+            ImeState::ChineseSimplified
+        );
     }
 }
