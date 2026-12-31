@@ -1,33 +1,43 @@
 name: Release
 
+# Push a tag such as v0.2.0 (matching the version in Cargo.toml) to publish a release.
 on:
   push:
-    tags:
-      - 'v*'
+    tags: ["v*"]
   workflow_dispatch:
 
 permissions:
   contents: write
 
+env:
+  CARGO_TERM_COLOR: always
+
 jobs:
-  build-windows:
+  release:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Build release binary
-        run: cargo build --release
+      - name: Install Rust
+        run: |
+          rustup toolchain install stable --profile minimal
+          rustup default stable
 
-      - name: Resolve version
+      - name: Resolve and verify version
         id: version
         shell: pwsh
         run: |
-          if ("${{ github.ref_type }}" -eq "tag") {
-            $ver = "${{ github.ref_name }}".TrimStart('v')
-          } else {
-            $ver = "0.1.0"
+          $version = (cargo metadata --no-deps --format-version 1 | ConvertFrom-Json).packages[0].version
+          if ("${{ github.ref_type }}" -eq "tag" -and $env:GITHUB_REF_NAME -ne "v$version") {
+            throw "Tag $env:GITHUB_REF_NAME does not match Cargo.toml version $version"
           }
-          "ver=$ver" >> $env:GITHUB_OUTPUT
+          "ver=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Test
+        run: cargo test --locked
+
+      - name: Build release binary
+        run: cargo build --release --locked
 
       - name: Build Inno Setup installer
         shell: pwsh
@@ -36,11 +46,21 @@ jobs:
           if (-not $iscc) { $iscc = "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" }
           & $iscc "/DAppVersion=${{ steps.version.outputs.ver }}" installer/setup.iss
 
+      - name: Prepare assets and SHA-256 checksums
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/ime-capsule.exe dist/
+          Copy-Item installer/output/ime-capsule-setup.exe dist/
+          $lines = Get-ChildItem dist\*.exe | Sort-Object Name | ForEach-Object {
+            $hash = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$hash  $($_.Name)"
+          }
+          $lines -join "`n" | Set-Content dist/SHA256SUMS.txt -NoNewline
+
       - name: Publish GitHub Release
         if: startsWith(github.ref, 'refs/tags/v')
         uses: softprops/action-gh-release@v2
         with:
           generate_release_notes: true
-          files: |
-            target/release/ime-capsule.exe
-            installer/output/ime-capsule-setup.exe
+          files: dist/*

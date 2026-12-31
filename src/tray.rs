@@ -8,14 +8,14 @@ use windows::Win32::System::Registry::{
     RegDeleteValueW, RegGetValueW, RegOpenKeyExW, RegSetValueExW,
 };
 use windows::Win32::UI::Shell::{
-    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NOTIFYICONDATAW, Shell_NotifyIconW,
+    NIF_ICON, NIF_MESSAGE, NIF_TIP, NIM_ADD, NIM_DELETE, NIM_MODIFY, NOTIFYICONDATAW,
+    Shell_NotifyIconW,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     AppendMenuW, CreateIconIndirect, CreatePopupMenu, DestroyIcon, DestroyMenu, GetCursorPos,
     GetSystemMetrics, HICON, ICONINFO, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, MF_CHECKED,
-    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON,
-    SetForegroundWindow, TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD,
-    TrackPopupMenu, WM_APP,
+    MF_POPUP, MF_SEPARATOR, MF_STRING, MF_UNCHECKED, SM_CXSMICON, SM_CYSMICON, SetForegroundWindow,
+    TPM_BOTTOMALIGN, TPM_LEFTALIGN, TPM_NONOTIFY, TPM_RETURNCMD, TrackPopupMenu, WM_APP,
 };
 use windows::core::{PCWSTR, w};
 
@@ -42,7 +42,6 @@ fn to_wide_nul(s: &str) -> Vec<u16> {
 pub struct TrayManager {
     hwnd: HWND,
     icon: HICON,
-    added: bool,
 }
 
 impl TrayManager {
@@ -63,123 +62,133 @@ impl TrayManager {
             .filter(|h| !h.is_invalid())
             .unwrap_or_else(|| create_capsule_tray_icon())
         };
-        let mut nid = NOTIFYICONDATAW {
-            cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
-            hWnd: hwnd,
-            uID: 1,
-            uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
-            uCallbackMessage: WM_APP_TRAY,
-            hIcon: icon,
-            ..Default::default()
-        };
-        let tip = "IME Capsule";
-        for (i, ch) in tip.encode_utf16().enumerate() {
-            if i + 1 < nid.szTip.len() {
-                nid.szTip[i] = ch;
-            }
-        }
-        let added = unsafe { Shell_NotifyIconW(NIM_ADD, &nid).as_bool() };
-        Self { hwnd, icon, added }
+        Self { hwnd, icon }
     }
 
-    pub fn show_menu(&self, lang: Language) -> u32 {
-        let s = lang.strings();
-        unsafe {
-            let Ok(menu) = CreatePopupMenu() else {
-                return 0;
-            };
-            let Ok(lang_menu) = CreatePopupMenu() else {
-                let _ = DestroyMenu(menu);
-                return 0;
-            };
+    pub fn icon(&self) -> HICON {
+        self.icon
+    }
+}
 
-            let flag = |active: bool| {
-                MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED }
-            };
-
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::ZhHans),
-                CMD_LANG_ZH_HANS as usize,
-                w!("简体中文"),
-            );
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::ZhHant),
-                CMD_LANG_ZH_HANT as usize,
-                w!("繁體中文"),
-            );
-            let _ = AppendMenuW(
-                lang_menu,
-                flag(lang == Language::En),
-                CMD_LANG_EN as usize,
-                w!("English"),
-            );
-
-            let lang_label = to_wide_nul(s.menu_language);
-            let _ = AppendMenuW(
-                menu,
-                MF_POPUP,
-                lang_menu.0 as usize,
-                PCWSTR(lang_label.as_ptr()),
-            );
-
-            let autostart_label = to_wide_nul(s.menu_autostart);
-            let _ = AppendMenuW(
-                menu,
-                flag(is_autostart_enabled()),
-                CMD_AUTOSTART as usize,
-                PCWSTR(autostart_label.as_ptr()),
-            );
-
-            let about_label = to_wide_nul(s.menu_about);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_ABOUT as usize,
-                PCWSTR(about_label.as_ptr()),
-            );
-
-            let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
-
-            let exit_label = to_wide_nul(s.menu_exit);
-            let _ = AppendMenuW(
-                menu,
-                MF_STRING,
-                CMD_EXIT as usize,
-                PCWSTR(exit_label.as_ptr()),
-            );
-
-            let mut pt = POINT::default();
-            let _ = GetCursorPos(&mut pt);
-            let _ = SetForegroundWindow(self.hwnd);
-            let cmd = TrackPopupMenu(
-                menu,
-                TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
-                pt.x,
-                pt.y,
-                None,
-                self.hwnd,
-                None,
-            );
-            let _ = DestroyMenu(menu);
-            cmd.0 as u32
+/// Adds the tray icon, or refreshes it if the shell already has it.
+/// Call without borrowing app state: the shell call can dispatch incoming messages.
+pub fn add_tray_icon(hwnd: HWND, icon: HICON) -> bool {
+    let mut nid = NOTIFYICONDATAW {
+        cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
+        hWnd: hwnd,
+        uID: 1,
+        uFlags: NIF_ICON | NIF_MESSAGE | NIF_TIP,
+        uCallbackMessage: WM_APP_TRAY,
+        hIcon: icon,
+        ..Default::default()
+    };
+    let tip = "IME Capsule";
+    for (i, ch) in tip.encode_utf16().enumerate() {
+        if i + 1 < nid.szTip.len() {
+            nid.szTip[i] = ch;
         }
+    }
+    // NIM_ADD can time out yet still succeed; NIM_MODIFY then confirms the icon exists.
+    unsafe {
+        Shell_NotifyIconW(NIM_ADD, &nid).as_bool() || Shell_NotifyIconW(NIM_MODIFY, &nid).as_bool()
+    }
+}
+
+/// Shows the tray menu and returns the chosen command (0 if dismissed).
+/// Runs a modal message loop, so no app state may be borrowed while it is open.
+pub fn show_menu(hwnd: HWND, lang: Language) -> u32 {
+    let s = lang.strings();
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else {
+            return 0;
+        };
+        let Ok(lang_menu) = CreatePopupMenu() else {
+            let _ = DestroyMenu(menu);
+            return 0;
+        };
+
+        let flag = |active: bool| MF_STRING | if active { MF_CHECKED } else { MF_UNCHECKED };
+
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::ZhHans),
+            CMD_LANG_ZH_HANS as usize,
+            w!("简体中文"),
+        );
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::ZhHant),
+            CMD_LANG_ZH_HANT as usize,
+            w!("繁體中文"),
+        );
+        let _ = AppendMenuW(
+            lang_menu,
+            flag(lang == Language::En),
+            CMD_LANG_EN as usize,
+            w!("English"),
+        );
+
+        let lang_label = to_wide_nul(s.menu_language);
+        let _ = AppendMenuW(
+            menu,
+            MF_POPUP,
+            lang_menu.0 as usize,
+            PCWSTR(lang_label.as_ptr()),
+        );
+
+        let autostart_label = to_wide_nul(s.menu_autostart);
+        let _ = AppendMenuW(
+            menu,
+            flag(is_autostart_enabled()),
+            CMD_AUTOSTART as usize,
+            PCWSTR(autostart_label.as_ptr()),
+        );
+
+        let about_label = to_wide_nul(s.menu_about);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_ABOUT as usize,
+            PCWSTR(about_label.as_ptr()),
+        );
+
+        let _ = AppendMenuW(menu, MF_SEPARATOR, 0, None);
+
+        let exit_label = to_wide_nul(s.menu_exit);
+        let _ = AppendMenuW(
+            menu,
+            MF_STRING,
+            CMD_EXIT as usize,
+            PCWSTR(exit_label.as_ptr()),
+        );
+
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd);
+        let cmd = TrackPopupMenu(
+            menu,
+            TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_LEFTALIGN,
+            pt.x,
+            pt.y,
+            None,
+            hwnd,
+            None,
+        );
+        let _ = DestroyMenu(menu);
+        cmd.0 as u32
     }
 }
 
 impl Drop for TrayManager {
     fn drop(&mut self) {
         unsafe {
-            if self.added {
-                let nid = NOTIFYICONDATAW {
-                    cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
-                    hWnd: self.hwnd,
-                    uID: 1,
-                    ..Default::default()
-                };
-                let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
-            }
+            let nid = NOTIFYICONDATAW {
+                cbSize: core::mem::size_of::<NOTIFYICONDATAW>() as u32,
+                hWnd: self.hwnd,
+                uID: 1,
+                ..Default::default()
+            };
+            let _ = Shell_NotifyIconW(NIM_DELETE, &nid);
             if !self.icon.is_invalid() {
                 let _ = DestroyIcon(self.icon);
             }
@@ -187,8 +196,15 @@ impl Drop for TrayManager {
     }
 }
 
+/// Whether a Run entry command line launches exactly `exe`.
+fn run_command_matches(command: &str, exe: &str) -> bool {
+    command.trim().trim_matches('"').to_lowercase() == exe.to_lowercase()
+}
+
+/// True only if the Run entry points at this executable; an entry left behind by a
+/// moved copy counts as disabled, so toggling rewrites it with the current path.
 pub fn is_autostart_enabled() -> bool {
-    let mut buf = [0u16; 512];
+    let mut buf = vec![0u16; 4096];
     let mut size = (buf.len() * 2) as u32;
     let status = unsafe {
         RegGetValueW(
@@ -201,14 +217,23 @@ pub fn is_autostart_enabled() -> bool {
             Some(&mut size),
         )
     };
-    status.is_ok()
+    if status.is_err() {
+        return false;
+    }
+    let len = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
+    let command = String::from_utf16_lossy(&buf[..len]);
+    std::env::current_exe().is_ok_and(|exe| run_command_matches(&command, &exe.to_string_lossy()))
 }
 
 pub fn toggle_autostart() {
     let currently = is_autostart_enabled();
     unsafe {
         let mut hkey = HKEY::default();
-        let access = if currently { KEY_WRITE } else { KEY_WRITE | KEY_READ };
+        let access = if currently {
+            KEY_WRITE
+        } else {
+            KEY_WRITE | KEY_READ
+        };
         if RegOpenKeyExW(HKEY_CURRENT_USER, RUN_KEY_PATH, None, access, &mut hkey).is_err() {
             return;
         }
@@ -243,7 +268,8 @@ unsafe fn create_capsule_tray_icon() -> HICON {
     };
 
     let mut bits: *mut core::ffi::c_void = core::ptr::null_mut();
-    let Ok(color_bmp) = (unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
+    let Ok(color_bmp) =
+        (unsafe { CreateDIBSection(None, &bmi, DIB_RGB_COLORS, &mut bits, None, 0) })
     else {
         return HICON::default();
     };
@@ -286,8 +312,15 @@ unsafe fn create_capsule_tray_icon() -> HICON {
     }
 
     let mask_data = [0u8; 128];
-    let mask_bmp: HBITMAP =
-        unsafe { CreateBitmap(w, h, 1, 1, Some(mask_data.as_ptr() as *const core::ffi::c_void)) };
+    let mask_bmp: HBITMAP = unsafe {
+        CreateBitmap(
+            w,
+            h,
+            1,
+            1,
+            Some(mask_data.as_ptr() as *const core::ffi::c_void),
+        )
+    };
     let info = ICONINFO {
         fIcon: true.into(),
         xHotspot: 0,
@@ -301,4 +334,18 @@ unsafe fn create_capsule_tray_icon() -> HICON {
         let _ = DeleteObject(mask_bmp.into());
     }
     icon
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn autostart_entry_must_point_at_this_exe() {
+        let exe = r"C:\Tools\ime-capsule.exe";
+        assert!(run_command_matches(r#""C:\Tools\ime-capsule.exe""#, exe));
+        assert!(run_command_matches(r"c:\tools\IME-capsule.exe", exe));
+        assert!(!run_command_matches(r#""C:\Old\ime-capsule.exe""#, exe));
+        assert!(!run_command_matches("", exe));
+    }
 }
